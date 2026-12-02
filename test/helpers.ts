@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { MockLanguageModelV4 } from "ai/test";
 import type { gmail_v1 } from "googleapis";
 
 export function fixture(name: string): string {
@@ -32,4 +33,34 @@ export function gmailMessage(opts: {
     labelIds: ["INBOX"],
     payload: { mimeType: "multipart/alternative", headers, parts },
   };
+}
+
+export type AiCall = { modelId: string; prompt: string };
+
+// Routes every AI SDK call by model id to `reply`; a thrown error acts like a failing gateway.
+export function mockAi(reply: (call: AiCall, index: number) => string): AiCall[] {
+  const calls: AiCall[] = [];
+  const languageModel = (modelId: string) =>
+    new MockLanguageModelV4({
+      modelId,
+      doGenerate: async (options) => {
+        const call = { modelId, prompt: JSON.stringify(options.prompt) };
+        calls.push(call);
+        return {
+          content: [{ type: "text", text: reply(call, calls.length - 1) }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: {
+            inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 50, text: 50, reasoning: 0 },
+          },
+          warnings: [],
+        };
+      },
+    });
+  globalThis.AI_SDK_DEFAULT_PROVIDER = { specificationVersion: "v4", languageModel } as unknown as typeof globalThis.AI_SDK_DEFAULT_PROVIDER;
+  return calls;
+}
+
+export function unmockAi(): void {
+  globalThis.AI_SDK_DEFAULT_PROVIDER = undefined;
 }
