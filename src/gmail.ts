@@ -1,6 +1,6 @@
 import { google, type gmail_v1 } from "googleapis";
 import { getEnv } from "./env.js";
-import { buildRawMail, forwardSubject, parseMessage, type Mail } from "./mail.js";
+import { buildRawMail, forwardSubject, parseMessage, replySubject, type Mail } from "./mail.js";
 
 export const DONE = "CRM-Done";
 export const REVIEW = "CRM-Review";
@@ -106,6 +106,37 @@ export async function sendMail(to: string, subject: string, text: string): Promi
   await gmail().users.messages.send({ userId: "me", requestBody: { raw } });
 }
 
+// Header on our review mails naming the inquiry under review, so a reviewer's reply can be traced back to it.
+export const REVIEW_HEADER = "X-EP-Review-Of";
+
+// Gmail id of the inquiry a reviewer's reply is about, read from our review mail in the same thread.
+export async function reviewOrigin(mail: Mail): Promise<string | undefined> {
+  if (!mail.threadId) return undefined;
+  const { data } = await gmail().users.threads.get({
+    userId: "me",
+    id: mail.threadId,
+    format: "metadata",
+    metadataHeaders: [REVIEW_HEADER],
+  });
+  for (const msg of data.messages ?? []) {
+    const value = msg.payload?.headers?.find((h) => h.name?.toLowerCase() === REVIEW_HEADER.toLowerCase())?.value?.trim();
+    if (value && /^[0-9a-f]+$/i.test(value) && value !== mail.id) return value;
+  }
+  return undefined;
+}
+
+// Replies in the mail's own thread, keeping the review header so later replies still trace back.
+export async function replyInThread(mail: Mail, text: string, reviewOf: string): Promise<void> {
+  const raw = buildRawMail({
+    to: mail.from,
+    subject: replySubject(mail.subject),
+    text,
+    inReplyTo: mail.messageIdHeader || undefined,
+    headers: { [REVIEW_HEADER]: reviewOf },
+  });
+  await gmail().users.messages.send({ userId: "me", requestBody: { raw, threadId: mail.threadId } });
+}
+
 // Forwards the mail as text below the note, with the original attached as an .eml file.
 export async function forward(mail: Mail, to: string, note: string): Promise<void> {
   const { data } = await gmail().users.messages.get({ userId: "me", id: mail.id, format: "raw" });
@@ -129,6 +160,7 @@ export async function forward(mail: Mail, to: string, note: string): Promise<voi
     to,
     subject: forwardSubject(mail.subject),
     text,
+    headers: { [REVIEW_HEADER]: mail.id },
     attachment: attach
       ? { filename: "original.eml", contentType: "application/octet-stream", base64: original.toString("base64") }
       : undefined,

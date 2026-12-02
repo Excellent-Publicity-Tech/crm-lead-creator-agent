@@ -1,10 +1,10 @@
 import { createLead, getReference, invalidateReference, type LeadPayload, type Reference } from "./crm.js";
 import { getEnv } from "./env.js";
-import { buildUserMessage, extract, recipientAssignees, unknownColleagues } from "./extract.js";
+import { buildUserMessage, contactsNote, extract, recipientAssignees, refine, unknownColleagues, type ExtractResult } from "./extract.js";
 import * as gmail from "./gmail.js";
 import { dumpToFile, log } from "./log.js";
 import { isSenderAuthenticated, searchableText, type Mail } from "./mail.js";
-import { threadHints } from "./thread.js";
+import { splitMessages, threadHints } from "./thread.js";
 import { validate } from "./validate.js";
 
 export type Draft = { ok: true; payload: LeadPayload } | { ok: false; reason: string; draft?: LeadPayload };
@@ -27,9 +27,13 @@ export function ourDomains(reference: Reference): string[] {
   return [...new Set([...env.INTERNAL_DOMAINS.map((d) => d.toLowerCase()), ...addresses.map((a) => a.split("@")[1] ?? "")])].filter(Boolean);
 }
 
+// Validation failures the model can fix itself when told what was wrong.
+const FIXABLE_REASON = /^Unknown salesperson|does not appear in the mail|not a valid|one of our own|No client company name/;
+
 // AI extraction followed by code validation; shared with scripts/dry-run.ts and scripts/try-examples.ts.
-// A cached reference that misses a new CRM user or service is refreshed once before giving up.
-export async function draftLead(mail: Mail, cached: Reference): Promise<Draft> {
+// A cached reference that misses a new CRM user or service is refreshed once; a fixable check failure goes back to the AI once.
+// instructions: a reviewer's reply about this mail, which may correct fields and replaces the To: assignees when it names salespeople.
+export async function draftLead(mail: Mail, cached: Reference, instructions?: string): Promise<Draft> {
   const env = getEnv();
   const exclude = [mail.from, env.INTAKE_MAILBOX, env.LEAD_GENERATOR_EMAIL];
   const internal = [env.INTAKE_MAILBOX, env.LEAD_GENERATOR_EMAIL, ...env.ALLOWED_SENDERS];
@@ -39,31 +43,56 @@ export async function draftLead(mail: Mail, cached: Reference): Promise<Draft> {
   if (unknown.length) reference = await refreshed(reference, mail.id, `To: has unknown colleagues ${unknown.join(", ")}`);
 
   const assignees = recipientAssignees(mail, reference, exclude);
-  const domains = ourDomains(reference);
-  const hints = threadHints(mail, domains, env.COMPANY_NAME);
-  if (env.DEBUG_DUMP) await dumpToFile(mail.id, "AI input (exactly what the model receives)", buildUserMessage(mail, reference, assignees, hints));
-  const extracted = await extract(mail, reference, assignees, hints);
-  if (env.DEBUG_DUMP) await dumpToFile(mail.id, "AI result", JSON.stringify(extracted, null, 2));
-  if (!extracted.ok) return extracted;
+  const hints = threadHints(mail, ourDomains(reference), env.COMPANY_NAME);
+  const options = { assignees, hints, ...(instructions ? { instructions } : {}) };
+  if (env.DEBUG_DUMP) await dumpToFile(mail.id, "AI input (per-mail part; system prompt and CRM lists come before it)", buildUserMessage(mail, options));
+  let extracted = await extract(mail, reference, options);
+  if (env.DEBUG_DUMP) await dumpToFile(mail.id, "AI result", JSON.stringify(extracted.result, null, 2));
 
-  const payload = { ...extracted.payload };
-  if (!payload.companyName.trim() && hints.companyGuess) payload.companyName = hints.companyGuess;
-  const check = (ref: Reference) => validate(payload, ref, searchableText(mail), internal, {
+  const mailText = instructions ? `${searchableText(mail)}\n${instructions}` : searchableText(mail);
+  const check = (payload: LeadPayload, ref: Reference) => {
+    const p = { ...payload };
+    if (!p.companyName.trim() && hints.companyGuess) p.companyName = hints.companyGuess;
+    return validate(p, ref, mailText, internal, {
       ourDomains: hints.ourDomains,
       ourPhones: hints.ourPhones,
-      ourAddresses: hints.ourPeople.map((p) => p.email),
+      ourAddresses: hints.ourPeople.map((x) => x.email),
       stem: hints.stem,
     });
+  };
 
-  let checked = check(reference);
-  const stale = checked.ok ? checked.unknownServices.length > 0 : STALE_REASON.test(checked.reason);
-  if (stale) {
-    const why = checked.ok ? `Unknown service: ${checked.unknownServices.join(", ")}` : checked.reason;
-    const fresh = await refreshed(reference, mail.id, why);
-    if (fresh !== reference) checked = check(fresh);
+  const validated = async (result: ExtractResult): Promise<Draft> => {
+    if (!result.ok) return result;
+    let checked = check(result.payload, reference);
+    const unknown = checked.ok ? [...checked.unknownServices, ...checked.unknownSalespeople] : [];
+    const stale = checked.ok ? unknown.length > 0 : STALE_REASON.test(checked.reason);
+    if (stale) {
+      const why = checked.ok ? `Unknown service or salesperson: ${unknown.join(", ")}` : checked.reason;
+      const fresh = await refreshed(reference, mail.id, why);
+      if (fresh !== reference) {
+        reference = fresh;
+        checked = check(result.payload, reference);
+      }
+    }
+    if (!checked.ok) return { ok: false, reason: checked.reason, draft: result.payload };
+    if (checked.dropped.length || checked.unknownSalespeople.length) {
+      log.info({ messageId: mail.id, dropped: checked.dropped, unknownSalespeople: checked.unknownSalespeople }, "details left out of the lead");
+    }
+    return { ok: true, payload: checked.payload };
+  };
+
+  let draft = await validated(extracted.result);
+  if (!draft.ok && extracted.result.ok && FIXABLE_REASON.test(draft.reason)) {
+    log.info({ messageId: mail.id, reason: draft.reason }, "asking the AI to fix a failed check");
+    extracted = await refine(extracted, draft.reason);
+    draft = await validated(extracted.result);
   }
-  if (env.DEBUG_DUMP) await dumpToFile(mail.id, "Validation", JSON.stringify(checked, null, 2));
-  return checked.ok ? { ok: true, payload: checked.payload } : { ok: false, reason: checked.reason, draft: payload };
+  if (draft.ok) {
+    const others = contactsNote(draft.payload, hints);
+    if (others) draft.payload.notes = [draft.payload.notes, others].filter(Boolean).join("\n");
+  }
+  if (env.DEBUG_DUMP) await dumpToFile(mail.id, "Validation", JSON.stringify(draft, null, 2));
+  return draft;
 }
 
 // DEBUG_DUMP: the parsed mail as the service sees it, written to a temp file whose path goes to the console.
@@ -92,14 +121,93 @@ export function bccToSecret(mail: Mail): boolean {
   return !!secret && mail.deliveredTo === secret && !mail.to.includes(secret) && !mail.cc.includes(secret);
 }
 
-// Bcc to the secret address passes from any sender; otherwise the sender must be allowlisted and authenticated.
+// Allowed senders plus the lead generator, whose replies to review mails carry instructions.
+function trustedSenders(): string[] {
+  const env = getEnv();
+  return [...env.ALLOWED_SENDERS, env.LEAD_GENERATOR_EMAIL];
+}
+
+// Bcc to the secret address passes from any sender; otherwise the sender must be trusted and authenticated.
 export function senderCheck(mail: Mail): string | undefined {
   if (bccToSecret(mail)) return undefined;
   const secret = getEnv().SECRET_INTAKE_ADDRESS;
   const inToOrCc = !!secret && [...mail.to, ...mail.cc].includes(secret);
-  if (!getEnv().ALLOWED_SENDERS.includes(mail.from)) return inToOrCc ? "secret address must be in Bcc" : "sender not on the allowlist";
+  if (!trustedSenders().includes(mail.from)) return inToOrCc ? "secret address must be in Bcc" : "sender not on the allowlist";
   if (!isSenderAuthenticated(mail)) return "sender failed DMARC/SPF+DKIM";
   return undefined;
+}
+
+export type ReviewReply = { originId: string; original: Mail; instructions: string };
+
+// The reviewer's own words: the newest part of the reply, without the quoted review mail below it.
+export function reviewerText(body: string, from: string): string {
+  const newest = splitMessages(body, from)[0]?.text ?? body;
+  return (newest.split(/^-{5,}\s*Forwarded message/im)[0] ?? "").trim().slice(0, 3000);
+}
+
+// A trusted, authenticated reply in the thread of one of our review mails; resolves the inquiry it is about.
+export async function reviewReply(mail: Mail): Promise<ReviewReply | undefined> {
+  if (bccToSecret(mail) || !trustedSenders().includes(mail.from) || !isSenderAuthenticated(mail)) return undefined;
+  const originId = await gmail.reviewOrigin(mail);
+  if (!originId) return undefined;
+  const instructions = reviewerText(mail.body, mail.from);
+  if (!instructions) return undefined;
+  return { originId, original: await gmail.getMail(originId), instructions };
+}
+
+// CRM users worth suggesting when the reviewer named a salesperson the CRM doesn't know.
+function salespersonHint(reason: string, reference: Reference): string {
+  if (!/salesperson/i.test(reason)) return "";
+  const named = reason.match(/^Unknown salesperson: (.+)$/)?.[1] ?? "";
+  const tokens = (named.split("@")[0] ?? "").toLowerCase().split(/[._\s-]+/).filter((t) => t.length > 2);
+  const close = reference.users.filter((u) => tokens.some((t) => `${u.name} ${u.email}`.toLowerCase().includes(t)));
+  const list = (close.length ? close : reference.users).slice(0, 40).map((u) => `- ${u.name} <${u.email}>`);
+  return [`${close.length ? "Closest CRM salespeople" : "CRM salespeople"}:`, ...list].join("\n");
+}
+
+// Answers the reviewer in their own thread, so they can reply again with corrected instructions.
+async function answerReviewer(mail: Mail, reply: ReviewReply, reason: string, reference: Reference, draft?: LeadPayload): Promise<void> {
+  const hint = salespersonHint(reason, reference);
+  const text = [
+    "I couldn't create this lead from your instructions.",
+    `Reason: ${reason}`,
+    ...(hint ? [hint] : []),
+    "Reply to this mail with corrected instructions and I'll try again.",
+    ...(draft ? [`Draft I would have created:\n${JSON.stringify(draft, null, 2)}`] : []),
+  ].join("\n\n");
+  await gmail.replyInThread(mail, text, reply.originId);
+  await gmail.addLabel(mail.id, gmail.REVIEW);
+}
+
+// A reviewer's reply: re-extract the original inquiry with their instructions, then create or answer them.
+async function processReviewReply(mail: Mail, reply: ReviewReply, reference: Reference): Promise<Outcome> {
+  const env = getEnv();
+  const ctx = { messageId: mail.id, originId: reply.originId, dryRun: env.DRY_RUN };
+  if (env.DEBUG_DUMP) await dumpToFile(mail.id, "Reviewer instructions", reply.instructions);
+  const draft = await draftLead(reply.original, reference, reply.instructions);
+
+  if (!draft.ok) {
+    log.info({ ...ctx, outcome: "review", reason: draft.reason }, "reviewer instructions could not be applied");
+    if (!env.DRY_RUN) await answerReviewer(mail, reply, draft.reason, reference, draft.draft);
+    return "review";
+  }
+  if (env.DRY_RUN) {
+    log.info({ ...ctx, outcome: "done", payload: draft.payload }, "dry run: lead from review not created");
+    return "done";
+  }
+
+  const result = await createLead(draft.payload);
+  if (result.kind === "rejected") {
+    if (/salesperson|service|access to leads/i.test(result.error)) invalidateReference();
+    log.info({ ...ctx, outcome: "review", reason: result.error, status: result.status }, "CRM refused lead from review");
+    await answerReviewer(mail, reply, result.status === 409 ? `The CRM already has this lead (${result.error})` : result.error, reference, draft.payload);
+    return "review";
+  }
+
+  await gmail.addLabel(reply.originId, gmail.DONE);
+  await gmail.addLabel(mail.id, gmail.DONE);
+  log.info({ ...ctx, outcome: "done", leadId: result.leadId, client: result.client, salesPersons: result.salesPersons }, "lead created from review");
+  return "done";
 }
 
 async function review(mail: Mail, reason: string, draft?: LeadPayload): Promise<void> {
@@ -130,6 +238,8 @@ export async function processMessage(id: string): Promise<Outcome> {
   }
 
   const reference = await getReference();
+  const reply = await reviewReply(mail);
+  if (reply) return processReviewReply(mail, reply, reference);
   const draft = await draftLead(mail, reference);
 
   if (!draft.ok) {

@@ -34,13 +34,16 @@ describe("validate", () => {
         salesPersonEmails: ["priya@excellentpublicity.com"],
       },
       unknownServices: [],
+      unknownSalespeople: [],
+      dropped: [],
     });
   });
 
-  it("drops an email not in the mail when the mobile is valid, and notes it", () => {
+  it("drops an email not in the mail when the mobile is valid, without a remark in notes", () => {
     const result = validate({ ...good, email: "anita@sunrisefoods.com" }, reference, mailText);
-    expect(result).toMatchObject({ ok: true, payload: { mobile: "9876543210", notes: expect.stringContaining("does not appear") } });
+    expect(result).toMatchObject({ ok: true, payload: { mobile: "9876543210" }, dropped: [expect.stringContaining("does not appear")] });
     expect(result.ok && result.payload.email).toBeUndefined();
+    expect((result.ok && result.payload.notes) || "").not.toContain("Not used");
   });
 
   it("sends to review when the only contact is invalid", () => {
@@ -51,14 +54,14 @@ describe("validate", () => {
   it("drops our own phone number but keeps the lead on its email", () => {
     const text = `${mailText}\nPratham | Excellent Publicity +91 98989 46420`;
     const result = validate({ ...good, mobile: "9898946420" }, reference, text, [], { ourPhones: ["9898946420"] });
-    expect(result).toMatchObject({ ok: true, payload: { email: "anita.rao@sunrisefoods.in", notes: expect.stringContaining("our own numbers") } });
+    expect(result).toMatchObject({ ok: true, payload: { email: "anita.rao@sunrisefoods.in" }, dropped: [expect.stringContaining("our own numbers")] });
     expect(result.ok && result.payload.mobile).toBeUndefined();
   });
 
   it("treats look-alike outreach domains as ours", () => {
     const text = `${mailText}\npratham@excellentpublicityooh.com`;
     const result = validate({ ...good, email: "pratham@excellentpublicityooh.com" }, reference, text, [], { stem: "excellentpublicity" });
-    expect(result).toMatchObject({ ok: true, payload: { notes: expect.stringContaining("our own addresses") } });
+    expect(result).toMatchObject({ ok: true, dropped: [expect.stringContaining("our own addresses")] });
     expect(result.ok && result.payload.email).toBeUndefined();
   });
 
@@ -78,14 +81,16 @@ describe("validate", () => {
     expect(result).toMatchObject({ ok: false, reason: "No client email or mobile in the mail" });
   });
 
-  it("rejects unknown salespeople", () => {
+  it("drops unknown salespeople but keeps the known ones; fails only when none are known", () => {
+    const mixed = validate({ ...good, salesPersonEmails: ["x@excellentpublicity.com", "priya@excellentpublicity.com"] }, reference, mailText);
+    expect(mixed).toMatchObject({ ok: true, unknownSalespeople: ["x@excellentpublicity.com"], payload: { salesPersonEmails: ["priya@excellentpublicity.com"] } });
     expect(validate({ ...good, salesPersonEmails: ["x@excellentpublicity.com"] }, reference, mailText).ok).toBe(false);
     expect(validate({ ...good, salesPersonEmails: [] }, reference, mailText).ok).toBe(false);
   });
 
   it("moves unknown services to notes instead of bouncing the lead", () => {
     const result = validate({ ...good, services: ["TV", "radio"] }, reference, mailText);
-    expect(result).toMatchObject({ ok: true, unknownServices: ["TV"], payload: { services: ["Radio"], notes: expect.stringContaining("TV") } });
+    expect(result).toMatchObject({ ok: true, unknownServices: ["TV"], payload: { services: ["Radio"], notes: expect.stringContaining("Also interested in: TV") } });
   });
 
   it("rejects unknown keys", () => {

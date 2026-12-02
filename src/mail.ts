@@ -159,12 +159,15 @@ export type OutgoingMail = {
   text: string;
   inReplyTo?: string;
   attachment?: Attachment;
+  // Extra ASCII headers, e.g. X-EP-Review-Of.
+  headers?: Record<string, string>;
 };
 
 // Builds an RFC 2822 message and returns it base64url-encoded, as users.messages.send expects.
 export function buildRawMail(m: OutgoingMail): string {
   const headers = [`To: ${m.to}`, `Subject: ${encodeHeader(m.subject)}`, "MIME-Version: 1.0"];
   if (m.inReplyTo) headers.push(`In-Reply-To: ${m.inReplyTo}`, `References: ${m.inReplyTo}`);
+  for (const [name, value] of Object.entries(m.headers ?? {})) headers.push(`${name}: ${value.replace(/[\r\n]/g, "")}`);
 
   const textPart = [
     'Content-Type: text/plain; charset="UTF-8"',
@@ -199,4 +202,8 @@ export function buildRawMail(m: OutgoingMail): string {
 
 export function forwardSubject(subject: string): string {
   return /^(fwd?|fw):/i.test(subject) ? subject : `Fwd: ${subject}`;
+}
+
+export function replySubject(subject: string): string {
+  return /^re:/i.test(subject) ? subject : `Re: ${subject}`;
 }

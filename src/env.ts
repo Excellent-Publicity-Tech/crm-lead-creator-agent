@@ -26,13 +26,15 @@ const schema = z.object({
   PUBSUB_AUDIENCE: z.url(),
   PUBSUB_SERVICE_ACCOUNT: z.email(),
 
-  // Comma-separated keys from different accounts; each model is tried on every key.
-  GROQ_API_KEY: optionalList,
-  GROQ_MODELS: optionalList,
-  OPENROUTER_API_KEY: optionalList,
-  OPENROUTER_MODELS: optionalList,
-  AI_ROTATION: z.enum(["round-robin", "fallback"]).default("round-robin"),
-  AI_COOLDOWN_SECONDS: z.coerce.number().int().positive().default(60),
+  OPENAI_API_KEY: z.string().min(1),
+  AI_MODEL: z.string().min(1).default("gpt-5.4-mini"),
+  AI_FALLBACK_MODELS: z
+    .string()
+    .default("gpt-5.4-nano")
+    .transform((s) => s.split(",").map((x) => x.trim()).filter(Boolean)),
+  AI_REPAIR_MODEL: z.string().min(1).default("gpt-5.4-nano"),
+  AI_REASONING: z.enum(["none", "minimal", "low", "medium", "high"]).default("low"),
+  AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(3000),
 
   CRM_URL: z.url().transform((u) => u.replace(/\/+$/, "")),
   LEAD_IMPORT_API_KEY: z.string().min(1),
@@ -53,15 +55,6 @@ const schema = z.object({
 }).superRefine((env, ctx) => {
   if (env.SECRET_INTAKE_ADDRESS === env.INTAKE_MAILBOX) {
     ctx.addIssue({ code: "custom", path: ["SECRET_INTAKE_ADDRESS"], message: "must differ from INTAKE_MAILBOX" });
-  }
-  if (env.GROQ_MODELS.length && !env.GROQ_API_KEY.length) {
-    ctx.addIssue({ code: "custom", path: ["GROQ_API_KEY"], message: "required when GROQ_MODELS is set" });
-  }
-  if (env.OPENROUTER_MODELS.length && !env.OPENROUTER_API_KEY.length) {
-    ctx.addIssue({ code: "custom", path: ["OPENROUTER_API_KEY"], message: "required when OPENROUTER_MODELS is set" });
-  }
-  if (!env.GROQ_MODELS.length && !env.OPENROUTER_MODELS.length) {
-    ctx.addIssue({ code: "custom", path: ["GROQ_MODELS"], message: "set GROQ_MODELS and/or OPENROUTER_MODELS" });
   }
 });
 

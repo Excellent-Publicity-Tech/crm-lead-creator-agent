@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { vi } from "vitest";
 import type { gmail_v1 } from "googleapis";
 
 export function fixture(name: string): string {
@@ -32,4 +33,40 @@ export function gmailMessage(opts: {
     labelIds: ["INBOX"],
     payload: { mimeType: "multipart/alternative", headers, parts },
   };
+}
+
+export type AiCall = { modelId: string; prompt: string; body: Record<string, unknown> };
+
+// An HTTP failure from OpenAI, e.g. { status: 429, code: "rate_limit_exceeded" }.
+export type AiFailure = { status: number; code?: string };
+
+// Answers OpenAI Responses API calls by model id; a thrown error acts like a network failure. Other fetches pass through.
+export function mockAi(reply: (call: AiCall, index: number) => string | AiFailure): AiCall[] {
+  const calls: AiCall[] = [];
+  const passThrough = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.startsWith("https://api.openai.com/")) return passThrough(input, init);
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const call = { modelId: String(body.model), prompt: JSON.stringify(body.input), body };
+    calls.push(call);
+    const out = reply(call, calls.length - 1);
+    if (typeof out !== "string") {
+      const error = { message: `mock ${out.status}`, type: "error", code: out.code ?? null };
+      return Response.json({ error }, { status: out.status, headers: { "retry-after-ms": "0" } });
+    }
+    return Response.json({
+      id: `resp_${calls.length}`,
+      object: "response",
+      model: call.modelId,
+      status: "completed",
+      output: [{ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text: out, annotations: [] }] }],
+      usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150, input_tokens_details: { cached_tokens: 0 } },
+    });
+  });
+  return calls;
+}
+
+export function unmockAi(): void {
+  vi.unstubAllGlobals();
 }

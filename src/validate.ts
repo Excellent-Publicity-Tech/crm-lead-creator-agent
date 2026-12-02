@@ -2,8 +2,11 @@ import { z } from "zod";
 import type { LeadPayload, Reference } from "./crm.js";
 import { isOurDomain } from "./thread.js";
 
-// unknownServices were dropped from the payload; the caller may refresh the CRM lists and validate again.
-export type ValidateResult = { ok: true; payload: LeadPayload; unknownServices: string[] } | { ok: false; reason: string };
+// unknownServices/unknownSalespeople were dropped from the payload; the caller may refresh the CRM lists and validate again.
+// dropped lists contact details that failed the checks, for logging only.
+export type ValidateResult =
+  | { ok: true; payload: LeadPayload; unknownServices: string[]; unknownSalespeople: string[]; dropped: string[] }
+  | { ok: false; reason: string };
 
 // ourDomains/ourAddresses include what the thread itself showed to be ours (see threadHints).
 export type ValidateOptions = { ourDomains?: string[]; ourPhones?: string[]; ourAddresses?: string[]; stem?: string };
@@ -62,7 +65,7 @@ function checkMobile(raw: string, aiCode: string | undefined, mailText: string):
 }
 
 // Checks the AI's payload against the mail text and the CRM's own lists; returns a normalized copy.
-// A bad email or mobile is dropped (and noted) when the other contact is valid; only no valid contact at all is a review.
+// A bad email or mobile is dropped when the other contact is valid; only no valid contact or no known salesperson fails.
 export function validate(
   input: LeadPayload,
   reference: Reference,
@@ -109,16 +112,17 @@ export function validate(
   }
 
   if (!payload.email && !payload.mobile) return { ok: false, reason: dropped.join("; ") || "No client email or mobile in the mail" };
-  if (dropped.length) payload.notes = [payload.notes, `Not used: ${dropped.join("; ")}.`].filter(Boolean).join("\n");
 
   if (!payload.salesPersonEmails.length) return { ok: false, reason: "No salesperson named to handle the lead" };
   const users = new Map(reference.users.map((u) => [u.email.toLowerCase(), u.email]));
   const salesPersonEmails: string[] = [];
+  const unknownSalespeople: string[] = [];
   for (const raw of payload.salesPersonEmails) {
     const email = users.get(raw.trim().toLowerCase());
-    if (!email) return { ok: false, reason: `Unknown salesperson: ${raw}` };
-    if (!salesPersonEmails.includes(email)) salesPersonEmails.push(email);
+    if (!email) unknownSalespeople.push(raw);
+    else if (!salesPersonEmails.includes(email)) salesPersonEmails.push(email);
   }
+  if (!salesPersonEmails.length) return { ok: false, reason: `Unknown salesperson: ${unknownSalespeople.join(", ")}` };
   payload.salesPersonEmails = salesPersonEmails;
 
   const unknownServices: string[] = [];
@@ -133,9 +137,9 @@ export function validate(
     if (canonical.length) payload.services = canonical;
     else delete payload.services;
     if (unknownServices.length) {
-      payload.notes = [payload.notes, `Services not in the CRM list: ${unknownServices.join(", ")}.`].filter(Boolean).join("\n");
+      payload.notes = [payload.notes, `Also interested in: ${unknownServices.join(", ")}.`].filter(Boolean).join("\n");
     }
   }
 
-  return { ok: true, payload, unknownServices };
+  return { ok: true, payload, unknownServices, unknownSalespeople, dropped };
 }

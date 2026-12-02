@@ -41,6 +41,11 @@ for (const id of ids) {
   const problems: string[] = [];
 
   if (!result.ok) problems.push(`sent to review: ${result.reason}`);
+  if (result.ok) {
+    const notes = result.payload.notes ?? "";
+    if (/^\s*(source|designation|city|budget)\s*:|Not used:/im.test(notes)) problems.push("notes repeat a field or carry a remark");
+    if (!/^Client:/m.test(notes)) problems.push("notes have no Client: brief line");
+  }
   const lead = result.ok ? result.payload : result.draft;
   if (want && lead) {
     if (want.company && !lead.companyName.toLowerCase().includes(want.company.toLowerCase())) problems.push(`company "${lead.companyName}" ≠ ${want.company}`);
