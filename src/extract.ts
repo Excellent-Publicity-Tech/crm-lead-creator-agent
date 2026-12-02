@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
-import type { ModelMessage } from "ai";
 import { z } from "zod";
-import { AiUnavailableError, chat, type Answer } from "./ai.js";
+import { AiUnavailableError, chat, type Answer, type ChatMessage } from "./ai.js";
 import type { LeadPayload, Reference } from "./crm.js";
 import { getEnv } from "./env.js";
 import { log } from "./log.js";
@@ -39,7 +38,7 @@ export type ExtractResult =
 export type ExtractOptions = { assignees: string[]; hints?: ThreadHints; instructions?: string };
 
 // The conversation so far, kept so a failed code check can be sent back to the model as one more turn.
-export type Extracted = { result: ExtractResult; messages: ModelMessage[]; system: string; options: ExtractOptions; messageId: string };
+export type Extracted = { result: ExtractResult; messages: ChatMessage[]; system: string; options: ExtractOptions; messageId: string };
 
 const PROMPT_FILE = new URL("../prompts/system.md", import.meta.url);
 let promptTemplate: string | undefined;
@@ -183,7 +182,7 @@ const REPAIR_SYSTEM =
   "Use null for a missing optional value and [] for a missing list. Never invent emails, phone numbers or names. Reply with the JSON only.";
 
 // One extraction call, then up to MAX_REPAIRS cheap repair calls that see only the broken output.
-async function ask(system: string, messages: ModelMessage[], messageId: string): Promise<{ read: Read; text: string }> {
+async function ask(system: string, messages: ChatMessage[], messageId: string): Promise<{ read: Read; text: string }> {
   const answer = await chat({ system, messages, schema: LeadDraft, messageId });
   let text = answer.text;
   let read = readAnswer(answer);
@@ -208,7 +207,7 @@ async function ask(system: string, messages: ModelMessage[], messageId: string):
 }
 
 // Runs the conversation and turns the answer into a result, applying assignees and the no-AI fallback.
-async function run(system: string, messages: ModelMessage[], options: ExtractOptions, messageId: string): Promise<Extracted> {
+async function run(system: string, messages: ChatMessage[], options: ExtractOptions, messageId: string): Promise<Extracted> {
   const { read, text } = await ask(system, messages, messageId);
   const done = (result: ExtractResult): Extracted => ({
     result,
@@ -243,7 +242,7 @@ export function contactsNote(payload: LeadPayload, hints: ThreadHints): string |
   return all.length ? `Other contacts: ${all.join("; ")}` : undefined;
 }
 
-// Throws AiUnavailableError when the gateway and every fallback model failed.
+// Throws AiUnavailableError when every model failed or OpenAI refused the key or credit.
 export async function extract(mail: Mail, reference: Reference, options: ExtractOptions): Promise<Extracted> {
   const system = systemMessage(getEnv().COMPANY_NAME, reference);
   return run(system, [{ role: "user", content: buildUserMessage(mail, options) }], options, mail.id);

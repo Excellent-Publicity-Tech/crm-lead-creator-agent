@@ -16,15 +16,17 @@ const lead = (over: Record<string, unknown> = {}) => ({
 });
 const answer = (over: Record<string, unknown> = {}) => JSON.stringify(lead(over));
 
-describe("AI extraction through the gateway", () => {
+describe("AI extraction through OpenAI", () => {
   beforeEach(() => {
     vi.resetModules();
+    // Stamped ahead, so draftLead never re-fetches it from the CRM however slow the imports are.
+    reference.fetchedAt = Date.now() + 60_000;
     for (const [k, v] of Object.entries({
       INTAKE_MAILBOX: "leads@x.com", GOOGLE_CLIENT_ID: "a", GOOGLE_CLIENT_SECRET: "a", GMAIL_REFRESH_TOKEN: "a",
       GMAIL_PUBSUB_TOPIC: "projects/p/topics/t", PUBSUB_AUDIENCE: "https://x.com/gmail/push",
       PUBSUB_SERVICE_ACCOUNT: "sa@p.iam.gserviceaccount.com", CRM_URL: "https://crm.test", LEAD_IMPORT_API_KEY: "k",
       ALLOWED_SENDERS: "cofounder@excellentpublicity.com", LEAD_GENERATOR_EMAIL: "lg@excellentpublicity.com",
-      ALERT_EMAIL: "al@x.com", AI_GATEWAY_API_KEY: "g", AI_MODEL: "openai/main", AI_REPAIR_MODEL: "openai/fixer",
+      ALERT_EMAIL: "al@x.com", OPENAI_API_KEY: "sk-test", AI_MODEL: "main", AI_FALLBACK_MODELS: "backup", AI_REPAIR_MODEL: "fixer",
       DEBUG_DUMP: "false",
     })) vi.stubEnv(k, v);
   });
@@ -39,14 +41,14 @@ describe("AI extraction through the gateway", () => {
     const calls = mockAi(() => answer());
     const { draftLead } = await import("../src/process.js");
     expect(await draftLead(mail(), reference)).toMatchObject({ ok: true, payload: { companyName: "Sunrise Foods Pvt Ltd" } });
-    expect(calls.map((c) => c.modelId)).toEqual(["openai/main"]);
+    expect(calls.map((c) => c.modelId)).toEqual(["main"]);
   });
 
   it("repairs broken output with the repair model, sending it only the broken JSON", async () => {
-    const calls = mockAi((call) => (call.modelId === "openai/main" ? '{"companyName":' : answer()));
+    const calls = mockAi((call) => (call.modelId === "main" ? '{"companyName":' : answer()));
     const { draftLead } = await import("../src/process.js");
     expect(await draftLead(mail(), reference)).toMatchObject({ ok: true });
-    expect(calls.map((c) => c.modelId)).toEqual(["openai/main", "openai/fixer"]);
+    expect(calls.map((c) => c.modelId)).toEqual(["main", "fixer"]);
     expect(calls[1]?.prompt).not.toContain("Sunrise Foods Pvt Ltd");
   });
 
@@ -76,9 +78,35 @@ describe("AI extraction through the gateway", () => {
     expect(calls[0]?.prompt).toContain("<reviewer_instructions>");
   });
 
-  it("throws AiUnavailableError when the gateway fails", async () => {
+  it("sends the strict lead schema with store off", async () => {
+    const calls = mockAi(() => answer());
+    const { draftLead } = await import("../src/process.js");
+    await draftLead(mail(), reference);
+    const body = calls[0]?.body as { store: boolean; text: { format: { strict: boolean; schema: { required: string[]; $schema?: string } } } };
+    expect(body.store).toBe(false);
+    expect(body.text.format.strict).toBe(true);
+    expect(body.text.format.schema.$schema).toBeUndefined();
+    expect(body.text.format.schema.required).toEqual(Object.keys(lead()));
+  });
+
+  it("falls back to the next model on a rate limit", async () => {
+    const calls = mockAi((call) => (call.modelId === "main" ? { status: 429, code: "rate_limit_exceeded" } : answer()));
+    const { draftLead } = await import("../src/process.js");
+    expect(await draftLead(mail(), reference)).toMatchObject({ ok: true });
+    expect(calls.at(-1)?.modelId).toBe("backup");
+  });
+
+  it("stops at once when the credit is exhausted", async () => {
+    const calls = mockAi(() => ({ status: 429, code: "insufficient_quota" }));
+    const { draftLead } = await import("../src/process.js");
+    const { AiUnavailableError } = await import("../src/ai.js");
+    await expect(draftLead(mail(), reference)).rejects.toBeInstanceOf(AiUnavailableError);
+    expect(calls.map((c) => c.modelId)).not.toContain("backup");
+  });
+
+  it("throws AiUnavailableError when every model fails", async () => {
     mockAi(() => {
-      throw new Error("gateway down");
+      throw new Error("network down");
     });
     const { draftLead } = await import("../src/process.js");
     const { AiUnavailableError } = await import("../src/ai.js");

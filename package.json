@@ -14,9 +14,9 @@
     "try-examples": "node --env-file-if-exists=.env --import tsx scripts/try-examples.ts"
   },
   "dependencies": {
-    "ai": "^7.0.179",
     "google-auth-library": "^11.3.2",
     "googleapis": "^188.0.0",
+    "openai": "^7.68.0",
     "pino": "^10.4.0",
     "pino-loki": "^3.0.0",
     "zod": "^4.6.7"

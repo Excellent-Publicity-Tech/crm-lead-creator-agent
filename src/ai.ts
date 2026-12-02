@@ -1,9 +1,10 @@
-import { generateText, NoObjectGeneratedError, Output, type ModelMessage } from "ai";
-import type { z } from "zod";
+import OpenAI, { APIConnectionError, APIError } from "openai";
+import type { Response } from "openai/resources/responses/responses";
+import { z } from "zod";
 import { getEnv } from "./env.js";
 import { log } from "./log.js";
 
-// The gateway and every fallback model failed: the mail is left for the next sweep.
+// Every model failed, or the key or credit is unusable: the mail is left for the next sweep.
 export class AiUnavailableError extends Error {}
 
 export type Usage = { input?: number; output?: number; cached?: number };
@@ -11,54 +12,80 @@ export type Usage = { input?: number; output?: number; cached?: number };
 // text is the model's raw reply, so callers can repair output that failed the schema.
 export type Answer = { text: string; finishReason: string | undefined; model: string; usage: Usage };
 
+export type ChatMessage = { role: "user" | "assistant"; content: string };
+
 export type ChatRequest = {
   system: string;
-  messages: ModelMessage[];
+  messages: ChatMessage[];
   schema: z.ZodType;
   // Defaults to AI_MODEL with AI_FALLBACK_MODELS behind it.
   model?: string;
   messageId: string;
 };
 
-// One structured-output call through the Vercel AI Gateway; the gateway falls back through AI_FALLBACK_MODELS.
-export async function chat(req: ChatRequest): Promise<Answer> {
-  const env = getEnv();
-  const model = req.model ?? env.AI_MODEL;
-  const fallbacks = req.model ? [] : env.AI_FALLBACK_MODELS;
-  try {
-    const result = await generateText({
-      model,
-      instructions: req.system,
-      messages: req.messages,
-      output: Output.object({ schema: req.schema }),
-      maxOutputTokens: env.AI_MAX_OUTPUT_TOKENS,
-      reasoning: env.AI_REASONING,
-      maxRetries: 1,
-      timeout: 120_000,
-      telemetry: { isEnabled: false },
-      providerOptions: { gateway: { models: fallbacks } },
-    });
-    const answer = toAnswer(result.text, result.finishReason, result.response.modelId ?? model, result.usage);
-    log.info({ messageId: req.messageId, model: answer.model, tokens: answer.usage }, "AI answered");
-    return answer;
-  } catch (err) {
-    // Schema or JSON failure: hand the raw text back for repair instead of failing the mail.
-    if (NoObjectGeneratedError.isInstance(err)) {
-      const answer = toAnswer(err.text ?? "", err.finishReason, err.response?.modelId ?? model, err.usage);
-      log.warn({ messageId: req.messageId, model: answer.model, tokens: answer.usage }, "AI answer failed the schema");
-      return answer;
-    }
-    throw new AiUnavailableError(`AI gateway failed (${[model, ...fallbacks].join(", ")}): ${(err as Error).message}`);
-  }
+// Same key on every call, so OpenAI routes our requests to the same prompt cache.
+const PROMPT_CACHE_KEY = "ep-lead-intake";
+
+let client: OpenAI | undefined;
+
+function openai(): OpenAI {
+  client ??= new OpenAI({ apiKey: getEnv().OPENAI_API_KEY, maxRetries: 1, timeout: 120_000 });
+  return client;
 }
 
-type SdkUsage = { inputTokens?: number; outputTokens?: number; inputTokenDetails?: { cacheReadTokens?: number } } | undefined;
+// One structured-output call to OpenAI; tries AI_FALLBACK_MODELS in order when the main model fails.
+export async function chat(req: ChatRequest): Promise<Answer> {
+  const env = getEnv();
+  const models = req.model ? [req.model] : [env.AI_MODEL, ...env.AI_FALLBACK_MODELS];
+  const schema: Record<string, unknown> = z.toJSONSchema(req.schema);
+  delete schema.$schema;
+  let lastError = "";
+  for (const model of models) {
+    try {
+      const response = await openai().responses.create({
+        model,
+        instructions: req.system,
+        input: req.messages,
+        text: { format: { type: "json_schema", name: "lead", strict: true, schema } },
+        max_output_tokens: env.AI_MAX_OUTPUT_TOKENS,
+        ...(isReasoningModel(model) ? { reasoning: { effort: env.AI_REASONING } } : {}),
+        store: false,
+        prompt_cache_key: PROMPT_CACHE_KEY,
+      });
+      const answer = toAnswer(response, model);
+      log.info({ messageId: req.messageId, model: answer.model, tokens: answer.usage }, "AI answered");
+      return answer;
+    } catch (err) {
+      if (!(err instanceof APIError)) throw err;
+      lastError = `${model}: ${err.message}`;
+      if (isFatal(err)) throw new AiUnavailableError(`OpenAI refused the request (${lastError})`);
+      log.warn({ messageId: req.messageId, model, status: err.status, code: err.code, error: err.message }, "AI model failed, trying the next one");
+    }
+  }
+  throw new AiUnavailableError(`Every AI model failed (${models.join(", ")}); last: ${lastError}`);
+}
 
-function toAnswer(text: string, finishReason: string | undefined, model: string, usage: SdkUsage): Answer {
+// Bad key or exhausted credit: no other model on the same key can succeed.
+function isFatal(err: APIError): boolean {
+  if (err instanceof APIConnectionError) return false;
+  return err.status === 401 || err.status === 403 || err.code === "insufficient_quota";
+}
+
+const isReasoningModel = (model: string) => /^(gpt-5|o\d)/.test(model);
+
+function toAnswer(response: Response, model: string): Answer {
+  const refused = response.output.some((item) => item.type === "message" && item.content.some((c) => c.type === "refusal"));
+  const reason = response.status === "incomplete" ? response.incomplete_details?.reason : undefined;
+  const finishReason =
+    reason === "max_output_tokens" ? "length" : reason === "content_filter" || refused ? "content-filter" : "stop";
   return {
-    text,
+    text: response.output_text ?? "",
     finishReason,
-    model,
-    usage: { input: usage?.inputTokens, output: usage?.outputTokens, cached: usage?.inputTokenDetails?.cacheReadTokens ?? 0 },
+    model: response.model ?? model,
+    usage: {
+      input: response.usage?.input_tokens,
+      output: response.usage?.output_tokens,
+      cached: response.usage?.input_tokens_details?.cached_tokens ?? 0,
+    },
   };
 }

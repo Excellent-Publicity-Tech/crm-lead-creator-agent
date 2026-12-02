@@ -26,15 +26,14 @@ const schema = z.object({
   PUBSUB_AUDIENCE: z.url(),
   PUBSUB_SERVICE_ACCOUNT: z.email(),
 
-  // Vercel AI Gateway; the AI SDK reads this key from the environment itself.
-  AI_GATEWAY_API_KEY: z.string().min(1),
-  AI_MODEL: z.string().min(1).default("openai/gpt-5.4-mini"),
+  OPENAI_API_KEY: z.string().min(1),
+  AI_MODEL: z.string().min(1).default("gpt-5.4-mini"),
   AI_FALLBACK_MODELS: z
     .string()
-    .default("openai/gpt-5.4-nano,google/gemini-3.5-flash-lite")
+    .default("gpt-5.4-nano")
     .transform((s) => s.split(",").map((x) => x.trim()).filter(Boolean)),
-  AI_REPAIR_MODEL: z.string().min(1).default("openai/gpt-5.4-nano"),
-  AI_REASONING: z.enum(["provider-default", "none", "minimal", "low", "medium", "high"]).default("low"),
+  AI_REPAIR_MODEL: z.string().min(1).default("gpt-5.4-nano"),
+  AI_REASONING: z.enum(["none", "minimal", "low", "medium", "high"]).default("low"),
   AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(3000),
 
   CRM_URL: z.url().transform((u) => u.replace(/\/+$/, "")),

@@ -43,7 +43,7 @@ describe("validate", () => {
     const result = validate({ ...good, email: "anita@sunrisefoods.com" }, reference, mailText);
     expect(result).toMatchObject({ ok: true, payload: { mobile: "9876543210" }, dropped: [expect.stringContaining("does not appear")] });
     expect(result.ok && result.payload.email).toBeUndefined();
-    expect(result.ok && result.payload.notes).not.toContain("Not used");
+    expect((result.ok && result.payload.notes) || "").not.toContain("Not used");
   });
 
   it("sends to review when the only contact is invalid", () => {

@@ -55,6 +55,7 @@ services
 - Names from the <services> list only, spelled exactly as listed.
 - Include what the client asked about or showed interest in (also future interest: "not now, maybe OOH next year" → Outdoor), plus the main product of the pitch they replied to (usually in the subject).
 - Items that only appear in our pitch's list of extra options ("Beyond this, you can also advertise across trains, cricket, celebrity…") go in notes, NOT in services, unless the client mentions them.
+- A general reply ("okay", "sure", "will let you know", "send details") is interest in the main product of the pitch only, not in the extra options listed in it.
 - Vocabulary:
   - inflight magazine, IndiGo magazine, in-flight → Inflight
   - train, railway, Vande Bharat, Rajdhani, Shatabdi, metro, bus → Transit

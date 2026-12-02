@@ -144,7 +144,7 @@ To have a mail processed again, remove its `CRM-…` label in Gmail. The next sw
 
 ## 3. Setup
 
-Do this once. You need admin access to Google Workspace, a Google Cloud project, a Vercel account (AI Gateway) and Railway.
+Do this once. You need admin access to Google Workspace, a Google Cloud project, an OpenAI API account and Railway.
 
 1. **Mailbox.** Pick the intake address, for example `leads@yourdomain.com`, and create it in Google Workspace. Put it in `INTAKE_MAILBOX`. Any address works; nothing else is hard-coded.
 2. **Gmail filter.** In that mailbox: *Settings → Filters → Create filter*, set **From** to the allowed senders and the lead generator (`a@x.com OR b@x.com OR leadgen@x.com`, so replies to review mails are picked up), then choose *Apply the label* `Lead-Intake` (create the label if it doesn't exist). If you use `SECRET_INTAKE_ADDRESS`, create a second filter: leave **From**/**To** empty, put `deliveredto:<SECRET_INTAKE_ADDRESS>` in **Has the words**, and apply the same label (`deliveredto:` is what matches Bcc'd mail). The service creates `CRM-Done`, `CRM-Review` and `CRM-Ignored` itself.
@@ -160,7 +160,7 @@ Do this once. You need admin access to Google Workspace, a Google Cloud project,
    npm run authorize
    ```
    Open the printed URL, sign in **as the intake mailbox**, and copy the printed `GMAIL_REFRESH_TOKEN=…` line into `.env`.
-5. **AI Gateway.** In Vercel: *AI Gateway → API Keys*, create a key and put it in `AI_GATEWAY_API_KEY`. Then *AI Gateway → BYOK* (Integrations), add your **OpenAI** API key. Requests to `openai/*` models are then billed to your OpenAI account; other models (the fallbacks) use gateway credits.
+5. **OpenAI.** At platform.openai.com: *API keys*, create a project key and put it in `OPENAI_API_KEY`. Under *Limits*, set a monthly usage limit and a usage alert for the project, and keep enough prepaid credit: when it runs out the service stops drafting (see §5).
 6. **Railway.** Create a service from this repo with build command `npm run build`, start command `npm start`, **1 replica**, and a public domain. Paste every variable from your `.env` into *Variables* (leave out `PORT`). Start with `DRY_RUN=true`.
 
 At startup the service checks that the Gmail token belongs to `INTAKE_MAILBOX` and creates any missing labels. It then starts watching the `Lead-Intake` label and runs a first sweep. `GET /health` returns `{"ok":true,"queue":{…}}`.
@@ -183,11 +183,11 @@ All variables are in [example.env](../example.env), with comments.
 | `GMAIL_PUBSUB_TOPIC` | ✓ | | `projects/<project>/topics/<topic>` |
 | `PUBSUB_AUDIENCE` | ✓ | | Push endpoint URL |
 | `PUBSUB_SERVICE_ACCOUNT` | ✓ | | Push subscription's service account email |
-| `AI_GATEWAY_API_KEY` | ✓ | | Vercel AI Gateway key |
-| `AI_MODEL` | | `openai/gpt-5.4-mini` | Main model (gateway id) |
-| `AI_FALLBACK_MODELS` | | `openai/gpt-5.4-nano,google/gemini-3.5-flash-lite` | Comma-separated; the gateway tries them in order when the main model fails |
-| `AI_REPAIR_MODEL` | | `openai/gpt-5.4-nano` | Cheap model that fixes output that failed the JSON format |
-| `AI_REASONING` | | `low` | Reasoning effort: `none`, `minimal`, `low`, `medium`, `high`, `provider-default` |
+| `OPENAI_API_KEY` | ✓ | | OpenAI API key |
+| `AI_MODEL` | | `gpt-5.4-mini` | Main model (OpenAI model id) |
+| `AI_FALLBACK_MODELS` | | `gpt-5.4-nano` | Comma-separated OpenAI models, tried in order when the main model fails |
+| `AI_REPAIR_MODEL` | | `gpt-5.4-nano` | Cheap model that fixes output that failed the JSON format |
+| `AI_REASONING` | | `low` | Reasoning effort for reasoning models (`gpt-5*`, `o*`): `none`, `minimal`, `low`, `medium`, `high` |
 | `AI_MAX_OUTPUT_TOKENS` | | `3000` | Output cap per call, reasoning included |
 | `CRM_URL`, `LEAD_IMPORT_API_KEY` | ✓ | | CRM address and import key |
 | `INTERNAL_DOMAINS` | | | Optional. Extra domains that are always ours. Usually left empty: see §5, "Who is us" |
@@ -223,7 +223,11 @@ Their domain is then treated as ours for that thread, and every phone number in 
 
 **Testing prompt changes:** save DEBUG_DUMP files of real threads in `examples/`, add the expected result to `examples/expected.json`, and run `npm run try-examples`. It replays every thread through the real AI and the checks, and prints PASS/FAIL per thread. It doesn't call the CRM, send mail or send alerts.
 
-**Vercel AI Gateway.** All calls go through the [AI SDK](https://ai-sdk.dev) and the Vercel AI Gateway with one key. `AI_MODEL` is tried first; if it errors (rate limit, quota, outage) the gateway moves through `AI_FALLBACK_MODELS` in order. With BYOK (§3), `openai/*` models use your own OpenAI key, so cheaper non-OpenAI fallbacks keep mail flowing when OpenAI credit runs low. If the gateway and every fallback fail, the mail stays queued for the next sweep and an alert is sent. Model ids are listed in the Vercel dashboard under *AI Gateway → Models*.
+**OpenAI, direct.** All calls go to the OpenAI Responses API with the official `openai` SDK and `OPENAI_API_KEY`. Requests are sent with `store: false`, so OpenAI doesn't keep them, and a fixed `prompt_cache_key` for better cache hits. `AI_MODEL` is tried first, then `AI_FALLBACK_MODELS` in order:
+- **Next model** on a rate limit (429), an OpenAI server error (5xx), a timeout or network error, or a 400/404 for that model (bad id, unsupported parameter). Each is logged as `AI model failed, trying the next one`.
+- **Stop at once** on a bad key (401/403) or exhausted credit (429 `insufficient_quota`): another model on the same key can't succeed.
+
+Either way, when no model answers the mail stays queued for the next sweep and an alert is sent. There is no non-OpenAI fallback: if the credit runs out, nothing is drafted until it is topped up. The SDK itself retries a failed request once with back-off before the next model is tried. `AI_REPAIR_MODEL` is called on its own, with no fallback. Model ids are listed at platform.openai.com under *Models*.
 
 **Self-healing output.** The model is asked for strict JSON-schema output. If an answer still doesn't fit, it is fixed in steps, cheapest first:
 
@@ -233,7 +237,7 @@ Their domain is then treated as ours for that thread, and every phone number in 
 
 If all of that fails, a minimal lead is built from the hints, or the mail goes to review.
 
-**Privacy.** Each mail you send includes client names, emails and phone numbers. Check the data policy of every model in `AI_FALLBACK_MODELS`.
+**Privacy.** Each mail you send includes client names, emails and phone numbers. Requests go only to OpenAI, with `store: false`; check OpenAI's API data policy for your account.
 
 ---
 
@@ -270,7 +274,7 @@ ep-lead-intake hit an error on leads@excellentpublicity.com.
 
 What failed: AI
 Summary:     a mail could not be processed
-Error:       Error: AI gateway failed (openai/gpt-5.4-mini, ...): ...
+Error:       Error: Every AI model failed (gpt-5.4-mini, gpt-5.4-nano); last: ...
 Gmail id:    18f3a2b4c5d6e7f8
 Time:        2026-10-29T09:41:12.000Z
 Dry run:     false
@@ -278,7 +282,7 @@ Dry run:     false
 The mail is left unlabelled and will be retried automatically on the next sweep.
 ```
 
-The same error is sent at most once per `ALERT_THROTTLE_MINUTES`; the next alert says how many repeats were held back. A failing model alone doesn't alert; the gateway falls back, and an alert is sent only when every fallback failed too.
+The same error is sent at most once per `ALERT_THROTTLE_MINUTES`; the next alert says how many repeats were held back. A failing model alone doesn't alert; the next model is tried, and an alert is sent only when every model failed, or at once when OpenAI rejects the key or the credit is exhausted.
 
 Alerts are sent from the intake mailbox. If Gmail itself is down, the alert can't be sent and only appears in the logs. A bad environment at startup is also log-only, because the alert address is part of that environment.
 
@@ -324,7 +328,8 @@ Labels follow ep-crm's: `app="ep-lead-intake"`, `env` (from `NODE_ENV`) and `lev
 | `startup failed at "<step>": …` | critical | A startup step failed; `hint` says how to fix it; the service exits and an alert is attempted |
 | `mail queued` | info | Mail added to the queue |
 | `crm reference refreshed` | info | The cached CRM users/services list missed someone (a new colleague in To:, or an unknown salesperson/service), so it was fetched again |
-| `AI answered` | info | Which gateway model drafted a mail (e.g. `openai/gpt-5.4-mini`, or a fallback), with `tokens` `{ input, output, cached }`; `cached` > 0 means the provider served part of the prompt from its cache |
+| `AI answered` | info | Which model drafted a mail (e.g. `gpt-5.4-mini`, or a fallback), with `tokens` `{ input, output, cached }`; `cached` > 0 means the provider served part of the prompt from its cache |
+| `AI model failed, trying the next one` | warn | One model failed (`status`, `code`, `error`); the next in `AI_FALLBACK_MODELS` is tried |
 | `lead created` | info | Lead created (`leadId`, `messageId`) |
 | `mail sent to review` / `CRM refused lead` | info | Mail forwarded to the lead generator, with `reason` |
 | `details left out of the lead` | info | A contact that failed the checks or an unknown salesperson was dropped, with `dropped` / `unknownSalespeople` |

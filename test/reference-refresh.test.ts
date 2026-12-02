@@ -47,7 +47,7 @@ describe("draftLead reference refresh", () => {
       GMAIL_PUBSUB_TOPIC: "projects/p/topics/t", PUBSUB_AUDIENCE: "https://x.com/gmail/push",
       PUBSUB_SERVICE_ACCOUNT: "sa@p.iam.gserviceaccount.com", CRM_URL: "https://crm.test", LEAD_IMPORT_API_KEY: "k",
       ALLOWED_SENDERS: "cofounder@excellentpublicity.com", LEAD_GENERATOR_EMAIL: "lg@excellentpublicity.com",
-      ALERT_EMAIL: "al@x.com", AI_GATEWAY_API_KEY: "g", DEBUG_DUMP: "false",
+      ALERT_EMAIL: "al@x.com", OPENAI_API_KEY: "sk-test", DEBUG_DUMP: "false",
     })) vi.stubEnv(k, v);
   });
   afterEach(() => {
