@@ -2,6 +2,7 @@ import { createLead, getReference, invalidateReference, type LeadPayload, type R
 import { getEnv } from "./env.js";
 import { buildUserMessage, contactsNote, extract, recipientAssignees, refine, unknownColleagues, type ExtractResult } from "./extract.js";
 import * as gmail from "./gmail.js";
+import { hasClientMobile, pickClientImages, readClientImages } from "./images.js";
 import { dumpToFile, log } from "./log.js";
 import { isSenderAuthenticated, searchableText, type Mail } from "./mail.js";
 import { splitMessages, threadHints } from "./thread.js";
@@ -44,7 +45,16 @@ export async function draftLead(mail: Mail, cached: Reference, instructions?: st
 
   const assignees = recipientAssignees(mail, reference, exclude);
   const hints = threadHints(mail, ourDomains(reference), env.COMPANY_NAME);
-  const options = { assignees, hints, ...(instructions ? { instructions } : {}) };
+  if (env.READ_SIGNATURE_IMAGES && mail.images.length && !hasClientMobile(hints)) {
+    const imageNotes = await readClientImages(mail, hints);
+    if (env.DEBUG_DUMP) {
+      const { picked, skipped } = pickClientImages(mail, hints);
+      const shown = picked.map((p) => ({ cid: p.cid, author: p.author, size: p.size }));
+      await dumpToFile(mail.id, "Signature images", JSON.stringify({ picked: shown, skipped, imageNotes }, null, 2));
+    }
+    if (imageNotes.length) mail = { ...mail, imageNotes };
+  }
+  const options ={ assignees, hints, ...(instructions ? { instructions } : {}) };
   if (env.DEBUG_DUMP) await dumpToFile(mail.id, "AI input (per-mail part; system prompt and CRM lists come before it)", buildUserMessage(mail, options));
   let extracted = await extract(mail, reference, options);
   if (env.DEBUG_DUMP) await dumpToFile(mail.id, "AI result", JSON.stringify(extracted.result, null, 2));

@@ -1,10 +1,13 @@
-// Usage: npm run try-examples [-- <gmail-id> ...]. Replays examples/*.txt dumps through cleaning, hints, AI and validation,
-// and compares each result with examples/expected.json. Calls the AI; makes no CRM call, sends no mail, applies no labels.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+// Usage: npm run try-examples [-- <folder>] [<name> ...]. Runs every <folder>/*.eml (default examples/) through parsing,
+// hints, signature images, AI and validation, and checks it against <folder>/expected.json when listed there (key = file name
+// without .eml). Writes every result to <folder>/results.json. Reads the CRM's users and services lists (read-only);
+// creates no lead, sends no mail, applies no labels.
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { muteAlerts } from "../src/alert.js";
-import { draftLead } from "../src/process.js";
-import { parseDump } from "./example-dump.js";
+import { getReference } from "../src/crm.js";
+import { draftLead, type Draft } from "../src/process.js";
+import { readEml } from "./eml.js";
 
 muteAlerts();
 
@@ -17,27 +20,32 @@ type Expected = {
   servicesExclude?: string[];
 };
 
-const dir = join(process.cwd(), "examples");
+const args = process.argv.slice(2);
+const dir = args[0] && existsSync(args[0]) && statSync(args[0]).isDirectory() ? args[0] : join(process.cwd(), "examples");
+const only = args.filter((a) => a !== dir);
 const expectedFile = join(dir, "expected.json");
 const expected: Record<string, Expected> = existsSync(expectedFile) ? JSON.parse(readFileSync(expectedFile, "utf8")) : {};
-const only = process.argv.slice(2);
-const ids = readdirSync(dir)
-  .filter((f) => f.endsWith(".txt"))
-  .map((f) => f.replace(/\.txt$/, ""))
-  .filter((id) => !only.length || only.includes(id));
+const names = readdirSync(dir)
+  .filter((f) => f.toLowerCase().endsWith(".eml"))
+  .map((f) => f.replace(/\.eml$/i, ""))
+  .filter((name) => !only.length || only.includes(name));
 
+const reference = await getReference();
+const results: Record<string, Draft | { error: string }> = {};
 let passed = 0;
-for (const id of ids) {
-  const { mail, reference } = parseDump(id, readFileSync(join(dir, `${id}.txt`), "utf8"));
-  let result: Awaited<ReturnType<typeof draftLead>>;
+
+for (const name of names) {
+  const mail = readEml(join(dir, `${name}.eml`));
+  let result: Draft;
   try {
     result = await draftLead(mail, reference);
   } catch (err) {
-    // Every model errored (usually free-tier rate limits): report it and carry on with the next thread.
-    console.log(`\nFAIL  ${id}  ${mail.subject}\n      - AI unavailable: ${(err as Error).message}`);
+    results[name] = { error: (err as Error).message };
+    console.log(`\nFAIL  ${name}  ${mail.subject}\n      - AI unavailable: ${(err as Error).message}`);
     continue;
   }
-  const want = expected[id];
+  results[name] = result;
+  const want = expected[name];
   const problems: string[] = [];
 
   if (!result.ok) problems.push(`sent to review: ${result.reason}`);
@@ -57,8 +65,11 @@ for (const id of ids) {
   }
 
   if (!problems.length) passed++;
-  console.log(`\n${problems.length ? "FAIL" : "PASS"}  ${id}  ${mail.subject}`);
+  console.log(`\n${problems.length ? "FAIL" : "PASS"}  ${name}  ${mail.subject}`);
   for (const p of problems) console.log(`      - ${p}`);
   console.log(JSON.stringify(lead ?? result, null, 2).replace(/^/gm, "      "));
 }
-console.log(`\n${passed}/${ids.length} examples passed`);
+
+writeFileSync(join(dir, "results.json"), JSON.stringify(results, null, 2));
+console.log(`\n${passed}/${names.length} passed · results in ${join(dir, "results.json")}`);
+process.exit(0);

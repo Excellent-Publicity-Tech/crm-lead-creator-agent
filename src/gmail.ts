@@ -93,6 +93,11 @@ export async function getMail(id: string): Promise<Mail> {
   return parseMessage(data);
 }
 
+export async function getAttachment(messageId: string, attachmentId: string): Promise<Buffer> {
+  const { data } = await gmail().users.messages.attachments.get({ userId: "me", messageId, id: attachmentId });
+  return Buffer.from(data.data ?? "", "base64url");
+}
+
 export function hasOutcomeLabel(mail: Mail): boolean {
   return OUTCOME_LABELS.some((name) => mail.labelIds.includes(labelId(name)));
 }

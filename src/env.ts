@@ -52,6 +52,8 @@ const schema = z.object({
   SWEEP_INTERVAL_MINUTES: z.coerce.number().int().positive().default(10),
   DRY_RUN: bool,
   DEBUG_DUMP: bool,
+  // Read the client's signature images when their text gives no mobile.
+  READ_SIGNATURE_IMAGES: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
 }).superRefine((env, ctx) => {
   if (env.SECRET_INTAKE_ADDRESS === env.INTAKE_MAILBOX) {
     ctx.addIssue({ code: "custom", path: ["SECRET_INTAKE_ADDRESS"], message: "must differ from INTAKE_MAILBOX" });

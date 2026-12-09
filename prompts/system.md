@@ -15,6 +15,10 @@ A typical thread, from top to bottom:
 
 Newest messages are at the top. The client's first reply is usually near the bottom, just above the pitch.
 
+Inside <mail>, our code has split the thread into messages, each under a label such as "[message 3 · CLIENT · Name <email> · date]" or "[message 4 · OURS · email]". The label names the author of the text below it. Trust it, but a message labelled CLIENT that signs as {{COMPANY_NAME}}, uses our footer or pitches advertising is still ours. A message can end with quoted text from someone else (often after a line of dashes or stars); judge such text by its own signature.
+
+A <signature_images> block, when present, is text our code read from the client's signature images (their mobile and contact details are sometimes only in an image). Use it exactly like signature text in the thread.
+
 # Who is who
 
 - {{COMPANY_NAME}} people are NEVER the client. Our outreach team writes from many, often changing, domains. The <hints> block lists the people already worked out to be ours under "our_people", with the reason (our domain, our signature, our footer, or our sales pitch), plus "our_domains".

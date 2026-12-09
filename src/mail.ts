@@ -17,8 +17,18 @@ export type Mail = {
   subject: string;
   date: string;
   body: string;
+  // The text/html part, used only to find which message each inline image sits in.
+  html: string;
+  images: InlineImage[];
+  // Text read from the client's signature images (see images.ts); empty until read.
+  imageNotes: ImageNote[];
   authResults: string[];
 };
+
+// An inline image part: Gmail gives attachmentId, a saved .eml gives data (base64url).
+export type InlineImage = { cid: string; filename: string; mimeType: string; size: number; attachmentId?: string; data?: string };
+
+export type ImageNote = { author: string; name?: string; text: string };
 
 type Part = gmail_v1.Schema$MessagePart;
 
@@ -69,6 +79,24 @@ function findPart(part: Part | undefined, mimeType: string): Part | undefined {
   return undefined;
 }
 
+// Every image part with a Content-ID, the ones an HTML body can show inline.
+function inlineImages(part: Part | undefined, out: InlineImage[] = []): InlineImage[] {
+  if (!part) return out;
+  const cid = header(part, "Content-ID").replace(/^\s*<|>\s*$/g, "").trim();
+  if (part.mimeType?.startsWith("image/") && cid) {
+    out.push({
+      cid,
+      filename: part.filename ?? "",
+      mimeType: part.mimeType,
+      size: part.body?.size ?? 0,
+      ...(part.body?.attachmentId ? { attachmentId: part.body.attachmentId } : {}),
+      ...(part.body?.data ? { data: part.body.data } : {}),
+    });
+  }
+  for (const child of part.parts ?? []) inlineImages(child, out);
+  return out;
+}
+
 const ENTITIES: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 
 export function htmlToText(html: string): string {
@@ -89,7 +117,8 @@ export function parseMessage(msg: gmail_v1.Schema$Message): Mail {
   const root = msg.payload;
   const plain = findPart(root, "text/plain");
   const html = findPart(root, "text/html");
-  const body = plain ? decodePart(plain).trim() : html ? htmlToText(decodePart(html)) : "";
+  const htmlText = html ? decodePart(html) : "";
+  const body = plain ? decodePart(plain).trim() : htmlToText(htmlText);
   const fromHeader = header(root, "From");
 
   return {
@@ -105,13 +134,16 @@ export function parseMessage(msg: gmail_v1.Schema$Message): Mail {
     subject: header(root, "Subject"),
     date: header(root, "Date"),
     body: body.slice(0, BODY_LIMIT),
+    html: htmlText.slice(0, BODY_LIMIT * 3),
+    images: inlineImages(root),
+    imageNotes: [],
     authResults: headerValues(root, "Authentication-Results"),
   };
 }
 
 // Text the extracted contact details must appear in.
 export function searchableText(mail: Mail): string {
-  return [mail.subject, mail.to.join(" "), mail.cc.join(" "), mail.body].join("\n");
+  return [mail.subject, mail.to.join(" "), mail.cc.join(" "), mail.body, ...mail.imageNotes.map((n) => n.text)].join("\n");
 }
 
 function domainOf(address: string): string {
