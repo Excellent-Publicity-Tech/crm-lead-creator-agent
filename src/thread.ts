@@ -109,7 +109,9 @@ export function companyFromDomain(domain: string): string | undefined {
 
 function displayNames(text: string): Map<string, string> {
   const names = new Map<string, string>();
-  const re = /([A-Za-z][A-Za-z .'()-]{1,80}?)\s*<\s*([A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\s*>/g;
+  // "Name <x@y <mailto:x@y>>" → "Name <x@y >", so the nested link form matches too.
+  text = text.replace(/<\s*mailto:[^>]*>/gi, "");
+  const re =/([A-Za-z][A-Za-z .'()-]{1,80}?)\s*<\s*([A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\s*>/g;
   for (const m of text.matchAll(re)) {
     const name = m[1]
       ?.replace(/^(from|to|cc|wrote)\s*/i, "")
@@ -132,13 +134,16 @@ export type Segment = { author: string; text: string };
 
 const EMAIL_ONE = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const HEADER_LINE = /^\s*(from|sent|date|to|cc|bcc|subject)\s*:/i;
+// A long rule line ("*****", "-----"): what follows is usually quoted mail, not the author's own words.
+const SEPARATOR = /^\s*[*=_~-]{10,}\s*$/m;
 
 // Splits a thread into messages by their headers ("From: …" blocks and "On … <x> wrote:" lines) and names each author.
 // Text before the first header was written by the forwarder.
 export function splitMessages(body: string, forwarder: string): Segment[] {
   const text = body
     .split(/\r?\n/)
-    .map((l) => l.replace(/^(\s*>)+\s?/, "").replace(/\*/g, ""))
+    .map((l) => l.replace(/^(\s*>)+\s?/, ""))
+    .map((l) => (SEPARATOR.test(l) ? "-".repeat(10) : l.replace(/\*/g, "")))
     .join("\n");
   const headers: { start: number; end: number; author: string }[] = [];
 
@@ -177,9 +182,10 @@ const PITCH = [
   /complimentary (media )?strategy report/i,
 ];
 
-// Why this message reads as written by us, or undefined if it reads like a client's.
+// Why this message reads as written by us, or undefined if it reads like a client's. Only text before the first separator counts.
 function ourMarker(text: string, company: string, stem: string): string | undefined {
   const words = text
+    .split(SEPARATOR)[0]!
     .split("\n")
     .filter((l) => !HEADER_LINE.test(l))
     .join("\n");
@@ -250,7 +256,7 @@ export function threadHints(mail: Mail, knownDomains: string[], company: string)
     outsideParticipants: outsideParticipants.slice(0, 8),
     companyGuess,
     ourPhones: [...ourPhones],
-    phoneLines: phoneLines.slice(0, 6),
+    phoneLines: phoneLines.filter((l) => !phonesIn(l).some((p) => ourPhones.has(digits(p).slice(-10)))).slice(0, 6),
   };
 }
 

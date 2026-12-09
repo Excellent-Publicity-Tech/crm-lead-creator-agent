@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "try-examples": "node --env-file-if-exists=.env --import tsx scripts/try-examples.ts"
+    "parse-eml": "node --env-file-if-exists=.env --import tsx scripts/parse-eml.ts",
+    "try-examples":"node --env-file-if-exists=.env --import tsx scripts/try-examples.ts"
   },
   "dependencies": {
     "google-auth-library": "^11.3.2",

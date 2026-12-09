@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { cleanThread, companyFromDomain, fitBody, isOurDomain, threadHints } from "../src/thread.js";
 import { parseDump } from "../scripts/example-dump.js";
+import type { Mail } from "../src/mail.js";
+import { fixture } from "./helpers.js";
 
 // Only what the service knows without configuration: the CRM users' domain. Outreach domains must be learned.
 const OURS = ["excellentpublicity.com"];
@@ -51,6 +53,24 @@ describe("domains", () => {
     expect(companyFromDomain("safeinvest.co.in")).toBe("Safeinvest");
     expect(companyFromDomain("primaluxury.com")).toBe("Primaluxury");
     expect(companyFromDomain("gmail.com")).toBeUndefined();
+  });
+});
+
+describe("threadHints with quoted mail after a separator line", () => {
+  it("a client reply followed by our quoted pitch stays the client", () => {
+    const mail = {
+      from: "vaishal@excellentpublicity.com",
+      fromHeader: "<vaishal@excellentpublicity.com>",
+      to: ["akash@excellentpublicity.com", "manan@excellentpublicity.com"],
+      cc: [],
+      body: fixture("separator-quote.txt"),
+    } as unknown as Mail;
+    const h = threadHints(mail, OURS, COMPANY);
+    expect(h.ourPeople.map((p) => p.email)).not.toContain("asha.rao@suncrest.com");
+    expect(h.ourDomains).not.toContain("suncrest.com");
+    expect(h.outsideParticipants[0]).toMatchObject({ email: "asha.rao@suncrest.com", name: "Asha Rao" });
+    expect(h.ourPhones).toEqual(["7600623456"]);
+    expect(h.phoneLines).toEqual(["Mobile: 9876501234 | Direct Extension: 8050"]);
   });
 });
 

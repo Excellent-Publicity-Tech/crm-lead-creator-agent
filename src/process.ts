@@ -88,6 +88,9 @@ export async function draftLead(mail: Mail, cached: Reference, instructions?: st
     draft = await validated(extracted.result);
   }
   if (draft.ok) {
+    const { payload } = draft;
+    const headerName = hints.outsideParticipants.find((p) => p.email === payload.email)?.name;
+    if (!payload.contactName && headerName) payload.contactName = headerName;
     const others = contactsNote(draft.payload, hints);
     if (others) draft.payload.notes = [draft.payload.notes, others].filter(Boolean).join("\n");
   }
