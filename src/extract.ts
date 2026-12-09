@@ -4,8 +4,8 @@ import { AiUnavailableError, chat, type Answer, type ChatMessage } from "./ai.js
 import type { LeadPayload, Reference } from "./crm.js";
 import { getEnv } from "./env.js";
 import { log } from "./log.js";
-import type { Mail } from "./mail.js";
-import { cleanThread, fitBody, renderHints, type ThreadHints } from "./thread.js";
+import type { ImageNote, Mail } from "./mail.js";
+import { cleanThread, fitBody, renderHints, renderThread, type ThreadHints } from "./thread.js";
 
 // Must match one of the CRM's sources (case-insensitive) to fill the lead's Source field, not just its notes.
 export const SOURCE = "Email marketing";
@@ -78,6 +78,7 @@ export function buildUserMessage(mail: Mail, options: ExtractOptions = { assigne
     ...(options.assignees.length ? [`<assignees>\n${options.assignees.join("\n")}\n</assignees>`] : []),
     ...(options.hints ? [renderHints(options.hints)] : []),
     ...(options.instructions ? [`<reviewer_instructions>\n${options.instructions}\n</reviewer_instructions>`] : []),
+    ...(mail.imageNotes.length ? [renderImageNotes(mail.imageNotes)] : []),
     "<mail>",
     `From: ${mail.fromHeader}`,
     `To: ${mail.to.join(", ")}`,
@@ -85,9 +86,14 @@ export function buildUserMessage(mail: Mail, options: ExtractOptions = { assigne
     `Date: ${mail.date}`,
     `Subject: ${mail.subject}`,
     "",
-    fitBody(cleanThread(mail.body)),
+    options.hints ? renderThread(mail, options.hints) : fitBody(cleanThread(mail.body)),
     "</mail>",
   ].join("\n");
+}
+
+function renderImageNotes(notes: ImageNote[]): string {
+  const blocks = notes.map((n) => `From ${n.name ? `${n.name} <${n.author}>` : n.author} (client), image text:\n${n.text}`);
+  return ["<signature_images>", ...blocks, "</signature_images>"].join("\n");
 }
 
 function clean(value: string | null | undefined): string | undefined {

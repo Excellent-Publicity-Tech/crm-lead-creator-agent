@@ -45,7 +45,8 @@ export function isOurDomain(domain: string, ourDomains: string[], stem = ""): bo
 }
 
 // Removes quote markers, inline link/phone fragments, our boilerplate and every repeated paragraph.
-export function cleanThread(body: string): string {
+// seen can be shared between calls, so a paragraph repeated in another message is dropped too.
+export function cleanThread(body: string, seen = new Set<string>()): string {
   const lines = body
     .split(/\r?\n/)
     .map((l) =>
@@ -68,7 +69,6 @@ export function cleanThread(body: string): string {
     }
   }
 
-  const seen = new Set<string>();
   const kept = paragraphs.filter((p) => {
     if (BOILERPLATE.some((re) => re.test(p.trim()))) return false;
     const key = norm(p);
@@ -109,10 +109,14 @@ export function companyFromDomain(domain: string): string | undefined {
 
 function displayNames(text: string): Map<string, string> {
   const names = new Map<string, string>();
-  const re = /([A-Za-z][A-Za-z .'()-]{1,80}?)\s*<\s*([A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\s*>/g;
+  // "Name <x@y <mailto:x@y>>" → "Name <x@y >", so the nested link form matches too.
+  text = text.replace(/<\s*mailto:[^>]*>/gi, "");
+  const re =/([A-Za-z][A-Za-z .'()-]{1,80}?)\s*<\s*([A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\s*>/g;
   for (const m of text.matchAll(re)) {
     const name = m[1]
       ?.replace(/^(from|to|cc|wrote)\s*/i, "")
+      // The time just before the name in "On … at 1:57 PM Asha Rao <…> wrote:".
+      .replace(/^((am|pm|utc|gmt|ist)\b\s*)+/i, "")
       .replace(/\([^)]*\)?/g, "")
       .trim();
     const email = m[2]?.toLowerCase();
@@ -123,43 +127,68 @@ function displayNames(text: string): Map<string, string> {
 }
 
 // Phone-like numbers on a line, after dropping link fragments, URLs and Meet PINs that only look like phones.
-function phonesIn(line: string): string[] {
+export function phonesIn(line: string): string[] {
   const text = line.replace(/<[^>]*>/g, " ").replace(/https?:\/\/\S+/g, " ").replace(/pin:?\s*[\d\s#]+/gi, " ");
   return [...text.matchAll(PHONE_IN_TEXT)].map((m) => m[0]).filter((p) => digits(p).length >= 10);
 }
 
-export type Segment = { author: string; text: string };
+export type Segment = { author: string; text: string; date?: string };
 
 const EMAIL_ONE = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const HEADER_LINE = /^\s*(from|sent|date|to|cc|bcc|subject)\s*:/i;
+// A long rule line ("*****", "-----"): what follows is usually quoted mail, not the author's own words.
+const SEPARATOR = /^\s*[*=_~-]{10,}\s*$/m;
+
+// The author of a short "On <date/time>, Name wrote:" line with no address: their email when the thread shows one for
+// that name, else the name. Undefined for anything else, so prose that happens to say "on … wrote" is not cut.
+function onLineName(line: string, emailOfName: Map<string, string>): string | undefined {
+  if (line.length > 160 || (line.match(/\n/g)?.length ?? 0) > 1) return undefined;
+  const stamp = [...line.matchAll(/\d{1,2}:\d{2}(?:\s*[AaPp]\.?[Mm]\.?)?(?:\s*(?:UTC|GMT|IST|[+-]\d{4}))?|\b(?:19|20)\d{2}\b/g)].at(-1);
+  if (!stamp) return undefined;
+  const name = line.slice(stamp.index + stamp[0].length).replace(/^[\s,]+|[\s,]+$/g, "");
+  if (!/^[A-Za-z][A-Za-z .'-]{0,60}$/.test(name)) return undefined;
+  return emailOfName.get(name.toLowerCase()) ?? name;
+}
 
 // Splits a thread into messages by their headers ("From: …" blocks and "On … <x> wrote:" lines) and names each author.
 // Text before the first header was written by the forwarder.
 export function splitMessages(body: string, forwarder: string): Segment[] {
   const text = body
     .split(/\r?\n/)
-    .map((l) => l.replace(/^(\s*>)+\s?/, "").replace(/\*/g, ""))
+    .map((l) => l.replace(/^(\s*>)+\s?/, ""))
+    .map((l) => (SEPARATOR.test(l) ? "-".repeat(10) : l.replace(/\*/g, "")))
     .join("\n");
-  const headers: { start: number; end: number; author: string }[] = [];
+  const headers: { start: number; end: number; author: string; date?: string }[] = [];
 
   for (const m of text.matchAll(/^[ \t]*from:[ \t]*[^\n@]*?<?\s*([A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/gim)) {
     // The header block runs to the first blank line (Sent/To/Cc/Subject lines are not the author's words).
-    const blank = text.indexOf("\n\n", m.index);
-    headers.push({ start: m.index, end: blank < 0 ? text.length : blank, author: (m[1] ?? "").toLowerCase() });
+    // A blank line followed by more header lines (a wrapped "<mailto:…>" leaves one) does not end the block.
+    let blank = text.indexOf("\n\n", m.index);
+    while (blank >= 0 && HEADER_LINE.test(text.slice(blank, blank + 200).trimStart())) blank = text.indexOf("\n\n", blank + 2);
+    const end = blank < 0 ? text.length : blank;
+    const date = text.slice(m.index, end).match(/^\s*(?:date|sent)\s*:\s*(.+)$/im)?.[1]?.trim();
+    headers.push({ start: m.index, end, author: (m[1] ?? "").toLowerCase(), ...(date ? { date } : {}) });
   }
-  for (const m of text.matchAll(/wrote:/gi)) {
+  // "On … <x> wrote:" (Gmail), "---- On … wrote ----" (Zoho), "On <date>, Name wrote:" with no address (Apple Mail, Thunderbird).
+  const emailOfName = new Map([...displayNames(text.replace(/\n/g, " "))].map(([email, name]) => [name.toLowerCase(), email]));
+  for (const m of text.matchAll(/wrote\s*(?::|-{2,})/gi)) {
     const windowStart = Math.max(0, m.index - 300);
     const window = text.slice(windowStart, m.index);
     const on = [...window.matchAll(/\bOn\s/g)].at(-1);
-    const author = on && window.slice(on.index).match(new RegExp(EMAIL_ONE.source, "g"))?.at(-1);
-    if (on && author) headers.push({ start: windowStart + on.index, end: m.index + "wrote:".length, author: author.toLowerCase() });
+    if (!on) continue;
+    const line = window.slice(on.index);
+    const date = line.match(/^On\s+([\s\S]*?\d{1,2}:\d{2}(?:\s*[AaPp][Mm])?(?:\s*UTC)?)/)?.[1]?.replace(/\s+/g, " ");
+    const author = line.match(new RegExp(EMAIL_ONE.source, "g"))?.at(-1)?.toLowerCase() ?? onLineName(line, emailOfName);
+    // Zoho's leading "----" belongs to the header line.
+    const dashes = window.slice(0, on.index).match(/-*[ \t]*$/)?.[0].length ?? 0;
+    if (author) headers.push({ start: windowStart + on.index - dashes, end: m.index + m[0].length, author, ...(date ? { date } : {}) });
   }
 
   headers.sort((a, b) => a.start - b.start);
   const segments: Segment[] = [{ author: forwarder.toLowerCase(), text: text.slice(0, headers[0]?.start ?? text.length) }];
   headers.forEach((h, i) => {
     const next = headers[i + 1]?.start ?? text.length;
-    if (h.end < next) segments.push({ author: h.author, text: text.slice(h.end, next) });
+    if (h.end < next) segments.push({ author: h.author, text: text.slice(h.end, next), ...(h.date ? { date: h.date } : {}) });
   });
   return segments;
 }
@@ -177,9 +206,10 @@ const PITCH = [
   /complimentary (media )?strategy report/i,
 ];
 
-// Why this message reads as written by us, or undefined if it reads like a client's.
+// Why this message reads as written by us, or undefined if it reads like a client's. Only text before the first separator counts.
 function ourMarker(text: string, company: string, stem: string): string | undefined {
   const words = text
+    .split(SEPARATOR)[0]!
     .split("\n")
     .filter((l) => !HEADER_LINE.test(l))
     .join("\n");
@@ -202,12 +232,19 @@ export function threadHints(mail: Mail, knownDomains: string[], company: string)
   const names = displayNames(raw.replace(/\*/g, "").replace(/\n/g, " "));
   const segments = splitMessages(mail.body, mail.from);
 
+  // Addresses our own forwarding note names ("PFB client@brand.com") are the client, whatever their messages quote.
+  const forward = segments[0];
+  const namedByUs = new Set(
+    forward && isOurDomain(domainOf(forward.author), knownDomains, stem) ? [...forward.text.matchAll(EMAIL_IN_TEXT)].map((m) => m[0].toLowerCase()) : [],
+  );
+
   // Classify every author: known domain first, otherwise what their own messages say.
   const ourPeople = new Map<string, string>();
   const clientAuthors = new Map<string, number>();
   for (const s of segments) {
     if (ourPeople.has(s.author)) continue;
-    const why = isOurDomain(domainOf(s.author), knownDomains, stem) ? "our domain" : ourMarker(s.text, company, stem);
+    const ourDomain = isOurDomain(domainOf(s.author), knownDomains, stem);
+    const why = ourDomain ? "our domain" : namedByUs.has(s.author) ? undefined : ourMarker(s.text, company, stem);
     if (why) {
       ourPeople.set(s.author, why);
       clientAuthors.delete(s.author);
@@ -250,7 +287,7 @@ export function threadHints(mail: Mail, knownDomains: string[], company: string)
     outsideParticipants: outsideParticipants.slice(0, 8),
     companyGuess,
     ourPhones: [...ourPhones],
-    phoneLines: phoneLines.slice(0, 6),
+    phoneLines: phoneLines.filter((l) => !phonesIn(l).some((p) => ourPhones.has(digits(p).slice(-10)))).slice(0, 6),
   };
 }
 
@@ -271,4 +308,29 @@ export function renderHints(h: ThreadHints): string {
     ...(h.phoneLines.length ? h.phoneLines.map((l) => `  - ${l}`) : ["  (none)"]),
     "</hints>",
   ].join("\n");
+}
+
+// True when the hints say this address is one of ours (worked out per thread, or on one of our domains).
+export function isOurPerson(email: string, h: ThreadHints): boolean {
+  return h.ourPeople.some((p) => p.email === email) || isOurDomain(domainOf(email), h.ourDomains, h.stem);
+}
+
+const FORWARD_MARKER = /^\s*-+\s*(forwarded|original) message\s*-+\s*$/gim;
+
+// The thread as labelled messages ("[message 2 · CLIENT · Name <email> · date]"), cleaned and deduplicated across messages.
+export function renderThread(mail: Mail, h: ThreadHints): string {
+  const seen = new Set<string>();
+  const names = new Map(h.outsideParticipants.map((p) => [p.email, p.name]));
+  const blocks: string[] = [];
+  let n = 0;
+  splitMessages(mail.body, mail.from).forEach((s, i) => {
+    const text = cleanThread(s.text.replace(FORWARD_MARKER, ""), seen).trim();
+    if (!text) return;
+    const name = names.get(s.author);
+    const who = name ? `${name} <${s.author}>` : s.author;
+    const side = isOurPerson(s.author, h) ? "OURS" : "CLIENT";
+    const label = i === 0 ? `[forwarding mail · ${side} · ${who}]` : `[message ${++n} · ${side} · ${who}${s.date ? ` · ${s.date}` : ""}]`;
+    blocks.push(`${label}\n${text}`);
+  });
+  return fitBody(blocks.join("\n\n"));
 }

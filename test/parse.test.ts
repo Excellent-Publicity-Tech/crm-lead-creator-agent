@@ -26,6 +26,14 @@ describe("parseMessage", () => {
     expect(mail.body).toContain("anita.rao@sunrisefoods.in");
   });
 
+  it("keeps the html and the inline images with their Content-ID", () => {
+    const bytes = Buffer.from("png-bytes");
+    const mail = parseMessage(gmailMessage({ body: "plain", html: '<img src="cid:sig1">', images: [{ cid: "sig1", bytes }] }));
+    expect(mail.html).toBe('<img src="cid:sig1">');
+    expect(mail.images).toEqual([{ cid: "sig1", filename: "image.png", mimeType: "image/png", size: bytes.length, data: bytes.toString("base64url") }]);
+    expect(mail.imageNotes).toEqual([]);
+  });
+
   it("prefers text/plain over html", () => {
     const mail = parseMessage(gmailMessage({ body: "plain text", html: "<p>html text</p>" }));
     expect(mail.body).toBe("plain text");

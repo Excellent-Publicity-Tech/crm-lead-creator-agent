@@ -12,12 +12,17 @@ export type Usage = { input?: number; output?: number; cached?: number };
 // text is the model's raw reply, so callers can repair output that failed the schema.
 export type Answer = { text: string; finishReason: string | undefined; model: string; usage: Usage };
 
-export type ChatMessage = { role: "user" | "assistant"; content: string };
+// image_url is a data URL ("data:image/png;base64,…").
+export type ContentPart = { type: "input_text"; text: string } | { type: "input_image"; image_url: string; detail: "low" | "high" | "auto" };
+
+export type ChatMessage = { role: "user" | "assistant"; content: string | ContentPart[] };
 
 export type ChatRequest = {
   system: string;
   messages: ChatMessage[];
   schema: z.ZodType;
+  // Name of the JSON schema in the request; defaults to "lead".
+  schemaName?: string;
   // Defaults to AI_MODEL with AI_FALLBACK_MODELS behind it.
   model?: string;
   messageId: string;
@@ -46,7 +51,7 @@ export async function chat(req: ChatRequest): Promise<Answer> {
         model,
         instructions: req.system,
         input: req.messages,
-        text: { format: { type: "json_schema", name: "lead", strict: true, schema } },
+        text: { format: { type: "json_schema", name: req.schemaName ?? "lead", strict: true, schema } },
         max_output_tokens: env.AI_MAX_OUTPUT_TOKENS,
         ...(isReasoningModel(model) ? { reasoning: { effort: env.AI_REASONING } } : {}),
         store: false,

@@ -11,6 +11,8 @@ const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64url");
 export function gmailMessage(opts: {
   body: string;
   html?: string;
+  // Inline image parts with a Content-ID, as an HTML mail carries them.
+  images?: { cid: string; bytes: Buffer; mimeType?: string; filename?: string }[];
   headers?: Record<string, string | string[]>;
 }): gmail_v1.Schema$Message {
   const headers = Object.entries({
@@ -26,6 +28,14 @@ export function gmailMessage(opts: {
     { mimeType: "text/plain", headers: [{ name: "Content-Type", value: 'text/plain; charset="UTF-8"' }], body: { data: b64(opts.body) } },
   ];
   if (opts.html) parts.push({ mimeType: "text/html", body: { data: b64(opts.html) } });
+  for (const img of opts.images ?? []) {
+    parts.push({
+      mimeType: img.mimeType ?? "image/png",
+      filename: img.filename ?? "image.png",
+      headers: [{ name: "Content-ID", value: `<${img.cid}>` }],
+      body: { data: img.bytes.toString("base64url"), size: img.bytes.length },
+    });
+  }
 
   return {
     id: "msg1",
