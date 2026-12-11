@@ -33,6 +33,12 @@ function labelId(name: string): string {
   return id;
 }
 
+// True when Google rejected GMAIL_REFRESH_TOKEN (expired, revoked, or issued to another client).
+export function isTokenRevoked(err: unknown): boolean {
+  const e = err as { message?: unknown; response?: { data?: { error?: unknown } } } | undefined;
+  return e?.response?.data?.error === "invalid_grant" || (typeof e?.message === "string" && e.message.includes("invalid_grant"));
+}
+
 // Fails when the refresh token belongs to a different mailbox than INTAKE_MAILBOX.
 export async function assertMailbox(): Promise<void> {
   const expected = getEnv().INTAKE_MAILBOX;
