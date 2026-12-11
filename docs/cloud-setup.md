@@ -65,6 +65,8 @@ GOOGLE_CLIENT_SECRET=GOCSPX-xxxxxxxx
 |---|---|
 | "No refresh token returned" | The account already approved the app. Remove its access at myaccount.google.com → **Security → Third-party connections**, then run `npm run authorize` again. |
 | `invalid_grant` at startup | The token came from a different OAuth client, for example an old Web client. Check that `.env` holds the Desktop client's ID and secret, then authorize again. |
+| `npm run authorize` warns the token expires in about 7 days, or `invalid_grant` a week after authorizing | The consent screen is External in **Testing** status. Set its audience to **Internal**, then authorize again. Internal tokens have no time limit; they stop only if revoked, after a password change on the mailbox, or after 6 months unused. |
+| `invalid_grant` while running | The token expired or was revoked. The service emails `ALERT_EMAIL` over Gmail SMTP with `ALERT_SMTP_APP_PASSWORD` (the Gmail API can't send without the token). Authorize again and redeploy with the new token. |
 | Startup says the mailbox doesn't match | You signed in as a different account. Authorize again, signed in as `INTAKE_MAILBOX`. |
 
 ## 5. Gmail label and filter (`GMAIL_INTAKE_LABEL`)

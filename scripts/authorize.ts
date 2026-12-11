@@ -31,6 +31,12 @@ const server = createServer(async (req, res) => {
     res.writeHead(200).end("Done. You can close this tab and return to the terminal.");
     if (tokens.refresh_token) {
       console.log(`\nGMAIL_REFRESH_TOKEN=${tokens.refresh_token}\n`);
+      // Google sets this only for apps in "Testing" status, whose tokens die after 7 days.
+      const expiresIn = (tokens as { refresh_token_expires_in?: number }).refresh_token_expires_in;
+      if (expiresIn) {
+        const days = Math.round(expiresIn / 86_400);
+        console.warn(`WARNING: this refresh token expires in about ${days} day(s). Set the OAuth consent screen's audience to Internal (or publish the app) and run this again for a token that does not expire.\n`);
+      }
     } else {
       console.error("No refresh token returned. Revoke the app's access in the Google account and run again.");
     }

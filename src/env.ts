@@ -48,6 +48,12 @@ const schema = z.object({
 
   ALERT_EMAIL: emailList,
   ALERT_THROTTLE_MINUTES: z.coerce.number().int().min(0).default(60),
+  // Optional Gmail SMTP sign-in for alerts when the Gmail API fails; the email defaults to INTAKE_MAILBOX.
+  ALERT_SMTP_EMAIL: z.preprocess((v) => (v === "" ? undefined : v), email.optional()),
+  ALERT_SMTP_APP_PASSWORD: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, "") : undefined),
+    z.string().min(1).optional(),
+  ),
 
   SWEEP_INTERVAL_MINUTES: z.coerce.number().int().positive().default(10),
   DRY_RUN: bool,

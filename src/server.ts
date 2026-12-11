@@ -92,7 +92,7 @@ function hintFor(err: unknown): string | undefined {
   const e = err as { message?: string; code?: unknown; status?: unknown };
   const msg = e.message ?? "";
   if (msg.includes("invalid_grant")) {
-    return "GMAIL_REFRESH_TOKEN was not issued to this GOOGLE_CLIENT_ID or was revoked; run `npm run authorize` signed in as INTAKE_MAILBOX";
+    return "GMAIL_REFRESH_TOKEN expired, was revoked, or was not issued to this GOOGLE_CLIENT_ID; run `npm run authorize` signed in as INTAKE_MAILBOX";
   }
   if (msg.includes("invalid_client") || msg.includes("unauthorized_client")) {
     return "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are wrong or the OAuth client was deleted";
