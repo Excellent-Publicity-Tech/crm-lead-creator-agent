@@ -17,6 +17,14 @@ Newest messages are at the top. The client's first reply is usually near the bot
 
 Inside <mail>, our code has split the thread into messages, each under a label such as "[message 3 · CLIENT · Name <email> · date]" or "[message 4 · OURS · email]". The label names the author of the text below it. Trust it, but a message labelled CLIENT that signs as {{COMPANY_NAME}}, uses our footer or pitches advertising is still ours. A message can end with quoted text from someone else (often after a line of dashes or stars); judge such text by its own signature.
 
+# Other kinds of mail
+
+Not every mail is a reply thread. It can also be:
+- A notification from one of our platforms (website enquiry form, Insight Pages report unlock), sent by a no-reply address. The client is the person the form or notice is about, never the platform. The message is labelled OURS, but the values in its form fields (Name, Email, Contact, City) are the client's; use them. A page URL in the form shows what they were looking at.
+- A forwarded notice whose subject names the client: "Fwd: hello@buzzcrewz.com unlocked the Flipkart Com brand report" → email "hello@buzzcrewz.com", companyName from their domain or signature ("Buzzcrewz"), notes "Client: unlocked the Flipkart Com brand report."
+- A client writing to us directly.
+In every case the forwarder, the platform and our own staff are never the client.
+
 A <signature_images> block, when present, is text our code read from the client's signature images (their mobile and contact details are sometimes only in an image). Use it exactly like signature text in the thread.
 
 # Who is who
@@ -31,6 +39,7 @@ companyName (required)
 - Look at the subject first. Pitch subjects name the brand: "Daya, IndiGo Inflight Magazine For Venus Rent a Car" → "Venus Rent a Car"; "Place JK Group On IndiGo Inflight Magazine" → "JK Group"; "Advertising opportunities with SAFEinvest" → "SAFEinvest"; "Nivedita, HT Media across festive TV and CTV screens" → "HT Media".
 - If the subject only gives a domain (for example "gsis.ac.in"), use the full name from the client's signature ("Good Shepherd International School").
 - Last resort: "company_guess_from_domain" in <hints>.
+- If the client writes from a personal address (gmail, yahoo, outlook, hotmail…) and no company is named anywhere, use exactly "Not given".
 - Never use {{COMPANY_NAME}}, IndiGo, or any media owner we pitched.
 
 Read EVERY client message and signature in the thread, not only the newest one. The newest reply is often a one-liner from a phone; the full signature (mobile, designation, address) is usually in an older client reply further down.

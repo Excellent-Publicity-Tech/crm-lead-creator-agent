@@ -17,9 +17,10 @@ ep-lead-intake reads inquiry emails sent to one mailbox and creates the matching
 
 ## 1. Day-to-day use
 
-**Who sends:** two ways in, both work at the same time:
+**Who sends:** three ways in, all working at the same time:
 
-- the addresses in `ALLOWED_SENDERS` (for example the co-founder), as below; or
+- the addresses in `ALLOWED_SENDERS` (for example the co-founder), as below;
+- a sender that matches a **channel rule** in the CRM (§1a), if it passes DMARC (or SPF + DKIM); or
 - anyone, from any address or domain (for example our outreach lookalike mailboxes), who puts the secret address `SECRET_INTAKE_ADDRESS` in **Bcc**. It must be Bcc: in To or Cc the mail is ignored. Keep the address private; if it leaks, change it in `.env` and in the Gmail filter.
 
 ```
@@ -62,20 +63,34 @@ Within a few seconds the lead is created in the CRM, and the mail gets the `CRM-
   "city": "Pune",
   "budget": "5 lakhs",
   "notes": "Client: wants a radio campaign across Maharashtra, first two weeks of November (Diwali).",
-  "source": "Email marketing",
+  "source": "Inbound · Email marketing",
   "services": ["Radio"],
-  "salesPersonEmails": ["priya@excellentpublicity.com"]
+  "salesPersonEmails": ["priya@excellentpublicity.com"],
+  "externalRef": "<gmail message id>"
 }
 ```
 
 The CRM notifies Priya through the bell and by email.
+
+### 1a. Channels
+
+CRM admins describe each enquiry channel (website portal, Insight Pages, GTM outreach, email marketing…) as a **channel rule** in the CRM (*Permissions → Sources & services → Channels*). The service fetches the rules with the CRM's other lists (cached 5 minutes) and applies the first rule, in the CRM's priority order, whose conditions all hold:
+
+- the mail's **From** address equals the rule's sender email, and/or its domain equals the rule's sender domain (for a forward, From is the person who forwarded it);
+- every phrase of the rule is in the subject as received, including `Fwd:`/`Re:`.
+
+The matched rule sets the lead's **source** and **channel**. If the rule lists **salespeople**, they are assigned instead of the To: recipients (a reviewer's instructions can still override them). If it lists **services**, the lead gets exactly those, and other services the client mentioned go into the notes as "Also interested in: …". A mail that matches no rule gets source "Inbound · Email marketing" and no channel.
+
+A platform that mails the intake mailbox directly (not with the secret address in Bcc) also needs a Gmail filter that applies `Lead-Intake` to its sender (§3).
+
+A client on a personal address (gmail, yahoo, outlook…) who names no company gets company "Not given"; the CRM never matches that to an existing client.
 
 ### Rules for senders
 
 | Do | Why |
 |---|---|
 | Put the salespeople who should own the lead in **To:** | Every To: recipient who is a CRM user is assigned (the sender, the intake mailbox and the lead generator are skipped). Cc never assigns |
-| If nobody suitable is in To:, name the owner in the text: "Priya to handle", "@Ravi" | The AI maps the name to a CRM user; without any owner the mail goes to review |
+| If nobody suitable is in To: (and the channel rule names no salespeople), name the owner in the text: "Priya to handle", "@Ravi" | The AI maps the name to a CRM user; without any owner the mail goes to review |
 | Use a name that matches only one CRM user (use the full name if two share a first name) | A name that matches no CRM user is dropped; the lead goes to review only if no salesperson is left |
 | Make sure the client's email or phone number is in the mail | The service never guesses contact details |
 
@@ -90,7 +105,7 @@ Other contacts: Anushree Merchant <anu@safeinvest.co.in>; (L) +91 261 2975089
 
 The "Other contacts" line is added by code from the whole thread: every other client email and phone line, so nothing the client shared is lost. Designation, city, budget and source are fields of their own and never repeated in the brief by the agent.
 
-A mail goes to the lead generator (`LEAD_GENERATOR_EMAIL`) only when the CRM cannot take it: no valid client contact, no CRM salesperson at all, or the CRM refused it (for example a duplicate). They receive the original mail with the reason and the AI's draft at the top. Nothing is ever dropped silently.
+A mail goes to the lead generator (`LEAD_GENERATOR_EMAIL`) only when the CRM cannot take it: no valid client contact, no CRM salesperson at all, or the CRM refused it. A refusal about an unknown channel, service or salesperson is first retried once with fresh CRM lists. A mail processed twice (for example after a crash) never makes a second lead: the CRM recognises it by its Gmail id and the mail is labelled `CRM-Done`. They receive the original mail with the reason and the AI's draft at the top. Nothing is ever dropped silently.
 
 ### Answering a review mail
 
@@ -118,7 +133,7 @@ sender ──▶ INTAKE_MAILBOX ──Gmail filter──▶ label "Lead-Intake"
                                               ▼
                                     queue (oldest first, one at a time)
                                               ▼
-  sender check (allowlist + authentication, or Bcc to secret address) ─▶ AI drafts lead ─▶ checks in code ─▶ CRM create
+  sender check (allowlist or channel rule + authentication, or Bcc to secret address) ─▶ AI drafts lead ─▶ checks in code ─▶ CRM create
 ```
 
 Each mail ends with one Gmail label. The labels are the record of what happened; there is no database.
@@ -126,8 +141,8 @@ Each mail ends with one Gmail label. The labels are the record of what happened;
 | Label | Meaning | Who is told |
 |---|---|---|
 | `CRM-Done` | Lead created | Nobody by this service; the CRM notifies the assigned salespeople |
-| `CRM-Review` | Lead not created (no valid contact, no CRM salesperson, duplicate lead, CRM refused it) | Lead generator gets the forward with the reason |
-| `CRM-Ignored` | Not a Bcc to the secret address, and the sender isn't allowed or failed authentication (DMARC/SPF/DKIM) | Nobody |
+| `CRM-Review` | Lead not created (no valid contact, no CRM salesperson, CRM refused it) | Lead generator gets the forward with the reason |
+| `CRM-Ignored` | Not a Bcc to the secret address, and the sender isn't allowed, matches no channel rule, or failed authentication (DMARC/SPF/DKIM) | Nobody |
 | *(no label yet)* | Not processed yet, or failed on our side (AI down, CRM down) and waiting for a retry | `ALERT_EMAIL`, if it's an error |
 
 To have a mail processed again, remove its `CRM-…` label in Gmail. The next sweep picks it up.

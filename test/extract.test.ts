@@ -6,7 +6,7 @@ import { fixture, gmailMessage } from "./helpers.js";
 describe("prompt layout", () => {
   it("puts users and services in the cacheable system message, the mail in the user message", () => {
     const mail = parseMessage(gmailMessage({ body: fixture("no-contact.txt") }));
-    const system = systemMessage("Acme Media", { users: [{ name: "Ravi Kumar", email: "ravi@excellentpublicity.com" }], services: ["Hoardings"] });
+    const system = systemMessage("Acme Media", { users: [{ name: "Ravi Kumar", email: "ravi@excellentpublicity.com" }], services: ["Hoardings"], sources: [], channels: [] });
     expect(system).toContain("Ravi Kumar <ravi@excellentpublicity.com>");
     expect(system).toContain("- Hoardings");
     const msg = buildUserMessage(mail);
@@ -119,6 +119,8 @@ describe("recipientAssignees", () => {
       { name: "Lead Gen", email: "man@excellentpublicity.com" },
     ],
     services: [],
+    sources: [],
+    channels: [],
   };
   const mailTo = (to: string, cc = "") =>
     parseMessage(gmailMessage({ body: "Fwd thread", headers: { To: to, ...(cc ? { Cc: cc } : {}) } }));

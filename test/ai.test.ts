@@ -6,6 +6,8 @@ import { fixture, gmailMessage, mockAi, unmockAi } from "./helpers.js";
 const reference: Reference = {
   users: [{ name: "Priya Shah", email: "priya@excellentpublicity.com" }],
   services: ["Radio"],
+  sources: [],
+  channels: [],
   fetchedAt: Date.now(),
 };
 

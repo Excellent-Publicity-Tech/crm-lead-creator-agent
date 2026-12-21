@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { AiUnavailableError, chat, type Answer, type ChatMessage } from "./ai.js";
-import type { LeadPayload, Reference } from "./crm.js";
+import type { Channel, LeadPayload, Reference } from "./crm.js";
 import { getEnv } from "./env.js";
 import { log } from "./log.js";
 import type { ImageNote, Mail } from "./mail.js";
 import { cleanThread, fitBody, renderHints, renderThread, type ThreadHints } from "./thread.js";
 
-// Must match one of the CRM's sources (case-insensitive) to fill the lead's Source field, not just its notes.
-export const SOURCE = "Email marketing";
+// Source for mail that matches no channel rule; must be one of the CRM's reference sources.
+export const SOURCE = "Inbound · Email marketing";
 
 // AI calls that fix a reply which failed the schema; each sees only the broken JSON, never the mail.
 const MAX_REPAIRS = 2;
@@ -34,8 +34,9 @@ export type ExtractResult =
   | { ok: true; payload: LeadPayload }
   | { ok: false; reason: string; draft?: LeadPayload };
 
-// assignees: To: salespeople. instructions: a reviewer's reply, which may correct fields and name other salespeople.
-export type ExtractOptions = { assignees: string[]; hints?: ThreadHints; instructions?: string };
+// assignees: the rule's salespeople, else To: salespeople. instructions: a reviewer's reply, which may correct fields and name other salespeople.
+// channel: the CRM channel rule the mail matched, which sets source, channel and fixed services.
+export type ExtractOptions = { assignees: string[]; hints?: ThreadHints; instructions?: string; channel?: Channel };
 
 // The conversation so far, kept so a failed code check can be sent back to the model as one more turn.
 export type Extracted = { result: ExtractResult; messages: ChatMessage[]; system: string; options: ExtractOptions; messageId: string };
@@ -121,6 +122,42 @@ export function toPayload(draft: Extraction): LeadPayload {
   const services = (draft.services ?? []).map((s) => s.trim()).filter(Boolean);
   if (services.length) payload.services = services;
   return payload;
+}
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+// Applies the matched channel rule: its source and name, and its services when it fixes them (the AI's other picks go to notes).
+export function applyChannel(payload: LeadPayload, channel: Channel | undefined): LeadPayload {
+  if (!channel) {
+    const result: LeadPayload = { ...payload, source: SOURCE };
+    delete result.channel;
+    return result;
+  }
+  const result: LeadPayload = { ...payload, source: channel.source, channel: channel.name };
+  if (channel.services.length) {
+    const extras = (payload.services ?? []).filter((s) => !channel.services.some((r) => sameName(r, s)));
+    result.services = [...channel.services];
+    if (extras.length) result.notes = [payload.notes, `Also interested in: ${extras.join(", ")}.`].filter(Boolean).join("\n");
+  }
+  return result;
+}
+
+// Fits a validated payload to a fresh reference after the CRM refused a name: re-matched rule, known services and salespeople.
+// keepSalespeople: a reviewer chose them, so the rule and To: don't replace them. Undefined when no known salesperson is left.
+export function refitToReference(payload: LeadPayload, channel: Channel | undefined, toAssignees: string[], reference: Reference, keepSalespeople: boolean): LeadPayload | undefined {
+  const users = new Set(reference.users.map((u) => u.email.toLowerCase()));
+  const previous = payload.services ?? [];
+  const services = channel?.services.length ? [...channel.services] : previous.filter((s) => reference.services.some((r) => sameName(r, s)));
+  const fromRule = !keepSalespeople && channel?.salesPersonEmails.length ? channel.salesPersonEmails : undefined;
+  const chosen = fromRule ?? (keepSalespeople || !toAssignees.length ? payload.salesPersonEmails : toAssignees);
+  const salesPersonEmails = chosen.filter((e) => users.has(e.toLowerCase()));
+  if (!salesPersonEmails.length) return undefined;
+  const result: LeadPayload = { ...payload, source: channel?.source ?? SOURCE, salesPersonEmails };
+  delete result.channel;
+  delete result.services;
+  if (channel) result.channel = channel.name;
+  if (services.length) result.services = services;
+  return result;
 }
 
 // Minimal lead from code-found facts, used when no AI model returned a usable answer.
@@ -224,13 +261,14 @@ async function run(system: string, messages: ChatMessage[], options: ExtractOpti
   });
   if (!read.ok) {
     const fallback = options.hints && fallbackLead(options.hints, options.assignees, read.unusable);
-    return done(fallback ? { ok: true, payload: fallback } : { ok: false, reason: read.unusable });
+    return done(fallback ? { ok: true, payload: applyChannel(fallback, options.channel) } : { ok: false, reason: read.unusable });
   }
 
-  // To: assignees win, except when a reviewer named salespeople in their instructions.
+  // Rule or To: assignees win, except when a reviewer named salespeople in their instructions.
   const payload = toPayload(read.value);
   const keepAi = !options.assignees.length || (!!options.instructions && payload.salesPersonEmails.length > 0);
-  return done({ ok: true, payload: keepAi ? payload : { ...payload, salesPersonEmails: options.assignees } });
+  const assigned = keepAi ? payload : { ...payload, salesPersonEmails: options.assignees };
+  return done({ ok: true, payload: applyChannel(assigned, options.channel) });
 }
 
 const digitsOf = (s: string) => s.replace(/\D/g, "");
