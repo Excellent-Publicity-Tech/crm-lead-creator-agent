@@ -16,10 +16,11 @@ if (!id) {
 await ensureLabels();
 const mail = await getMail(id);
 console.log(`From: ${mail.from}\nSubject: ${mail.subject}`);
-const rejected = senderCheck(mail);
+const reference = await getReference();
+const rejected = senderCheck(mail, reference.channels);
 if (rejected) console.log(`Sender check: would be ignored (${rejected})`);
 
 const reply = await reviewReply(mail);
 if (reply) console.log(`Reviewer reply about ${reply.originId}\nInstructions:\n${reply.instructions}\n`);
-const result = reply ? await draftLead(reply.original, await getReference(), reply.instructions) : await draftLead(mail, await getReference());
+const result = reply ? await draftLead(reply.original, reference, reply.instructions) : await draftLead(mail, reference);
 console.log(JSON.stringify(result, null, 2));

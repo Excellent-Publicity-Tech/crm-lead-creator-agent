@@ -25,6 +25,8 @@ const PayloadShape = z.strictObject({
   source: z.string(),
   services: z.array(z.string()).optional(),
   salesPersonEmails: z.array(z.string()),
+  channel: z.string().optional(),
+  externalRef: z.string().max(200).optional(),
 });
 
 const digits = (s: string) => s.replace(/\D/g, "");

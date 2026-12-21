@@ -163,6 +163,26 @@ describe("threadHints with a client reply quoting our pitch", () => {
   });
 });
 
+describe("threadHints with an enquiry form sent by our own platform", () => {
+  const mail = (body: string): Mail => ({ ...readForm, body });
+  const readForm: Mail = {
+    id: "f1", threadId: "", labelIds: [], from: "admin@excellentpublicity.com", fromHeader: "Excellent Publicity <admin@excellentpublicity.com>",
+    to: ["priya@excellentpublicity.com"], cc: [], subject: "Registration | Excellent Publicity", date: "", body: "", images: [], imageNotes: [],
+  } as unknown as Mail;
+
+  it("keeps the client's form number, with label and value on separate lines", () => {
+    const h = threadHints(mail("Your Details\n\nName \n\n: Asha\n\nEmail \n\n: asha@acmefoods.in \n\nContact \n\n: +91 9812345678 \n\nCity \n\n: Pune"), OURS, COMPANY);
+    expect(h.ourPhones).not.toContain("9812345678");
+    expect(h.phoneLines).toEqual(["Mobile (enquiry form): +91 9812345678"]);
+  });
+
+  it("still treats our signature number as ours", () => {
+    const h = threadHints(mail("Client email: asha@acmefoods.in\n\nRegards,\nPriya\nMobile: 9898946420\nEmail: priya@excellentpublicity.com"), OURS, COMPANY);
+    expect(h.ourPhones).toContain("9898946420");
+    expect(h.phoneLines).toEqual([]);
+  });
+});
+
 describe("renderThread", () => {
   it("labels each message with its author and side, and prints a repeated paragraph once", () => {
     const mail = {

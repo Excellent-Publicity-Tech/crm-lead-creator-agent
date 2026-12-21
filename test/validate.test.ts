@@ -9,6 +9,8 @@ const reference: Reference = {
     { name: "Ravi Kumar", email: "ravi@excellentpublicity.com" },
   ],
   services: ["Radio", "Hoardings"],
+  sources: [],
+  channels: [],
 };
 const mailText = fixture("forwarded-inquiry.txt");
 
@@ -151,7 +153,7 @@ describe("international mobiles", () => {
 describe("toReference", () => {
   it("uses users when present", () => {
     const ref = toReference({ data: { users: [{ name: "Priya Shah", email: "Priya@x.com" }], services: [{ name: "Radio" }] } });
-    expect(ref).toEqual({ users: [{ name: "Priya Shah", email: "priya@x.com" }], services: ["Radio"] });
+    expect(ref).toEqual({ users: [{ name: "Priya Shah", email: "priya@x.com" }], services: ["Radio"], sources: [], channels: [] });
   });
 
   it("falls back to salesPersons", () => {

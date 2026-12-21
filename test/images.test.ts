@@ -110,7 +110,7 @@ describe("readClientImages", () => {
       { author: "asha.rao@suncrest.com", name: "Asha Rao", text: "Asha Rao\nHead of Marketing\nMobile: +91 98765 01234" },
     ]);
 
-    const reference = { users: [{ name: "Akash", email: "akash@excellentpublicity.com" }], services: [] };
+    const reference = { users: [{ name: "Akash", email: "akash@excellentpublicity.com" }], services: [], sources: [], channels: [] };
     const payload = { companyName: "Suncrest", mobile: "9876501234", source: "Email marketing", salesPersonEmails: ["akash@excellentpublicity.com"] };
     expect(validate(payload, reference, searchableText({ ...mail, imageNotes: notes })).ok).toBe(true);
     expect(validate(payload, reference, searchableText(mail)).ok).toBe(false);

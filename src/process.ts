@@ -1,11 +1,11 @@
-import { createLead, getReference, invalidateReference, type LeadPayload, type Reference } from "./crm.js";
+import { createLead, findChannel, getReference, type Channel, type CreateResult, type LeadPayload, type Reference } from "./crm.js";
 import { getEnv } from "./env.js";
-import { buildUserMessage, contactsNote, extract, recipientAssignees, refine, unknownColleagues, type ExtractResult } from "./extract.js";
+import { buildUserMessage, contactsNote, extract, recipientAssignees, refine, refitToReference, unknownColleagues, type ExtractResult } from "./extract.js";
 import * as gmail from "./gmail.js";
 import { hasClientMobile, pickClientImages, readClientImages } from "./images.js";
 import { dumpToFile, log } from "./log.js";
 import { isSenderAuthenticated, searchableText, type Mail } from "./mail.js";
-import { splitMessages, threadHints } from "./thread.js";
+import { FREE_MAIL, splitMessages, threadHints } from "./thread.js";
 import { validate } from "./validate.js";
 
 export type Draft = { ok: true; payload: LeadPayload } | { ok: false; reason: string; draft?: LeadPayload };
@@ -13,6 +13,18 @@ export type Draft = { ok: true; payload: LeadPayload } | { ok: false; reason: st
 export type Outcome = "done" | "review" | "ignored" | "skipped";
 
 const STALE_REASON = /^Unknown salesperson/;
+
+// Company name the CRM never matches to a client, for enquiries from a personal address that name no company.
+export const NO_COMPANY = "Not given";
+
+// The CRM channel rule this mail matches, by its From address and subject as received.
+export const channelOf = (mail: Mail, reference: Reference): Channel | undefined => findChannel(mail.from, mail.subject, reference.channels);
+
+// To: salespeople, minus our own addresses (sender, intake mailbox, lead generator).
+function toAssignees(mail: Mail, reference: Reference): string[] {
+  const env = getEnv();
+  return recipientAssignees(mail, reference, [mail.from, env.INTAKE_MAILBOX, env.LEAD_GENERATOR_EMAIL]);
+}
 
 // Re-fetches the CRM lists unless this copy was fetched just now.
 async function refreshed(reference: Reference, mailId: string, why: string): Promise<Reference> {
@@ -43,7 +55,9 @@ export async function draftLead(mail: Mail, cached: Reference, instructions?: st
   const unknown = unknownColleagues(mail, reference, internal, exclude);
   if (unknown.length) reference = await refreshed(reference, mail.id, `To: has unknown colleagues ${unknown.join(", ")}`);
 
-  const assignees = recipientAssignees(mail, reference, exclude);
+  // The matched rule's salespeople replace the To: line; with none, To: salespeople are used.
+  const channel = channelOf(mail, reference);
+  const assignees = channel?.salesPersonEmails.length ? channel.salesPersonEmails : recipientAssignees(mail, reference, exclude);
   const hints = threadHints(mail, ourDomains(reference), env.COMPANY_NAME);
   if (env.READ_SIGNATURE_IMAGES && mail.images.length && !hasClientMobile(hints)) {
     const imageNotes = await readClientImages(mail, hints);
@@ -54,7 +68,7 @@ export async function draftLead(mail: Mail, cached: Reference, instructions?: st
     }
     if (imageNotes.length) mail = { ...mail, imageNotes };
   }
-  const options ={ assignees, hints, ...(instructions ? { instructions } : {}) };
+  const options = { assignees, hints, ...(channel ? { channel } : {}), ...(instructions ? { instructions } : {}) };
   if (env.DEBUG_DUMP) await dumpToFile(mail.id, "AI input (per-mail part; system prompt and CRM lists come before it)", buildUserMessage(mail, options));
   let extracted = await extract(mail, reference, options);
   if (env.DEBUG_DUMP) await dumpToFile(mail.id, "AI result", JSON.stringify(extracted.result, null, 2));
@@ -62,7 +76,8 @@ export async function draftLead(mail: Mail, cached: Reference, instructions?: st
   const mailText = instructions ? `${searchableText(mail)}\n${instructions}` : searchableText(mail);
   const check = (payload: LeadPayload, ref: Reference) => {
     const p = { ...payload };
-    if (!p.companyName.trim() && hints.companyGuess) p.companyName = hints.companyGuess;
+    const personal = FREE_MAIL.has(p.email?.split("@")[1]?.toLowerCase() ?? "");
+    if (!p.companyName.trim()) p.companyName = hints.companyGuess ?? (personal ? NO_COMPANY : "");
     return validate(p, ref, mailText, internal, {
       ourDomains: hints.ourDomains,
       ourPhones: hints.ourPhones,
@@ -99,6 +114,7 @@ export async function draftLead(mail: Mail, cached: Reference, instructions?: st
   }
   if (draft.ok) {
     const { payload } = draft;
+    payload.externalRef = mail.id;
     const headerName = hints.outsideParticipants.find((p) => p.email === payload.email)?.name;
     if (!payload.contactName && headerName) payload.contactName = headerName;
     const others = contactsNote(draft.payload, hints);
@@ -140,12 +156,13 @@ function trustedSenders(): string[] {
   return [...env.ALLOWED_SENDERS, env.LEAD_GENERATOR_EMAIL];
 }
 
-// Bcc to the secret address passes from any sender; otherwise the sender must be trusted and authenticated.
-export function senderCheck(mail: Mail): string | undefined {
+// Bcc to the secret address passes from any sender; otherwise the sender must be trusted or match a CRM channel rule, and be authenticated.
+export function senderCheck(mail: Mail, channels: Channel[] = []): string | undefined {
   if (bccToSecret(mail)) return undefined;
   const secret = getEnv().SECRET_INTAKE_ADDRESS;
   const inToOrCc = !!secret && [...mail.to, ...mail.cc].includes(secret);
-  if (!trustedSenders().includes(mail.from)) return inToOrCc ? "secret address must be in Bcc" : "sender not on the allowlist";
+  const known = trustedSenders().includes(mail.from) || !!findChannel(mail.from, mail.subject, channels);
+  if (!known) return inToOrCc ? "secret address must be in Bcc" : "sender not on the allowlist";
   if (!isSenderAuthenticated(mail)) return "sender failed DMARC/SPF+DKIM";
   return undefined;
 }
@@ -192,6 +209,19 @@ async function answerReviewer(mail: Mail, reply: ReviewReply, reason: string, re
   await gmail.addLabel(mail.id, gmail.REVIEW);
 }
 
+// CRM codes meaning our copy of its lists is stale: refetch, refit the payload and retry once.
+const STALE_CODES = new Set(["UNKNOWN_CHANNEL", "UNKNOWN_SERVICE", "UNKNOWN_SALESPERSON"]);
+
+// Creates the lead; a stale-name refusal is retried once against fresh CRM lists. original: the inquiry the lead is about.
+async function submit(original: Mail, payload: LeadPayload, keepSalespeople: boolean): Promise<CreateResult> {
+  const first = await createLead(payload);
+  if (first.kind !== "rejected" || !first.code || !STALE_CODES.has(first.code)) return first;
+  const reference = await getReference(0);
+  const refit = refitToReference(payload, channelOf(original, reference), toAssignees(original, reference), reference, keepSalespeople);
+  log.info({ messageId: original.id, code: first.code, reason: first.error, retry: !!refit }, "crm reference refreshed after refusal");
+  return refit ? createLead(refit) : first;
+}
+
 // A reviewer's reply: re-extract the original inquiry with their instructions, then create or answer them.
 async function processReviewReply(mail: Mail, reply: ReviewReply, reference: Reference): Promise<Outcome> {
   const env = getEnv();
@@ -209,17 +239,17 @@ async function processReviewReply(mail: Mail, reply: ReviewReply, reference: Ref
     return "done";
   }
 
-  const result = await createLead(draft.payload);
+  const result = await submit(reply.original, draft.payload, true);
   if (result.kind === "rejected") {
-    if (/salesperson|service|access to leads/i.test(result.error)) invalidateReference();
-    log.info({ ...ctx, outcome: "review", reason: result.error, status: result.status }, "CRM refused lead from review");
-    await answerReviewer(mail, reply, result.status === 409 ? `The CRM already has this lead (${result.error})` : result.error, reference, draft.payload);
+    log.info({ ...ctx, outcome: "review", reason: result.error, code: result.code, status: result.status }, "CRM refused lead from review");
+    await answerReviewer(mail, reply, result.error, reference, draft.payload);
     return "review";
   }
 
   await gmail.addLabel(reply.originId, gmail.DONE);
   await gmail.addLabel(mail.id, gmail.DONE);
-  log.info({ ...ctx, outcome: "done", leadId: result.leadId, client: result.client, salesPersons: result.salesPersons }, "lead created from review");
+  const done = { ...ctx, outcome: "done", leadId: result.leadId, client: result.client, salesPersons: result.salesPersons, channel: draft.payload.channel };
+  log.info(done, result.existing ? "lead from review already existed" : "lead created from review");
   return "done";
 }
 
@@ -242,15 +272,15 @@ export async function processMessage(id: string): Promise<Outcome> {
   if (gmail.hasOutcomeLabel(mail)) return "skipped";
   if (env.DEBUG_DUMP) await dumpMail(mail);
 
-  const rejected = senderCheck(mail);
-  if (env.DEBUG_DUMP) await dumpToFile(id, "Sender check", rejected ?? (bccToSecret(mail) ? "passed (Bcc to secret address)" : "passed (allowed sender, authenticated)"));
+  const reference = await getReference();
+  const rejected = senderCheck(mail, reference.channels);
+  if (env.DEBUG_DUMP) await dumpToFile(id, "Sender check", rejected ?? (bccToSecret(mail) ? "passed (Bcc to secret address)" : "passed (allowed sender or channel rule, authenticated)"));
   if (rejected) {
     log.info({ ...ctx, outcome: "ignored", reason: rejected }, "mail ignored");
     if (!env.DRY_RUN) await gmail.addLabel(id, gmail.IGNORED);
     return "ignored";
   }
 
-  const reference = await getReference();
   const reply = await reviewReply(mail);
   if (reply) return processReviewReply(mail, reply, reference);
   const draft = await draftLead(mail, reference);
@@ -266,17 +296,16 @@ export async function processMessage(id: string): Promise<Outcome> {
     return "done";
   }
 
-  const result = await createLead(draft.payload);
+  const result = await submit(mail, draft.payload, false);
   if (result.kind === "rejected") {
-    // The CRM knows better than our cache: make the next mail fetch fresh lists.
-    if (/salesperson|service|access to leads/i.test(result.error)) invalidateReference();
-    log.info({ ...ctx, outcome: "review", reason: result.error, status: result.status }, "CRM refused lead");
+    log.info({ ...ctx, outcome: "review", reason: result.error, code: result.code, status: result.status }, "CRM refused lead");
     await review(mail, result.error, draft.payload);
     return "review";
   }
 
-  // No mail on success: the CRM itself notifies the assigned salespeople.
+  // No mail on success: the CRM itself notifies the assigned salespeople. existing: an earlier run already created it.
   await gmail.addLabel(id, gmail.DONE);
-  log.info({ ...ctx, outcome: "done", leadId: result.leadId, client: result.client, salesPersons: result.salesPersons }, "lead created");
+  const done = { ...ctx, outcome: "done", leadId: result.leadId, client: result.client, salesPersons: result.salesPersons, channel: draft.payload.channel };
+  log.info(done, result.existing ? "lead already existed" : "lead created");
   return "done";
 }

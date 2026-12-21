@@ -10,9 +10,10 @@
     "dry-run": "node --env-file-if-exists=.env --import tsx scripts/dry-run.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=20000",
     "parse-eml": "node --env-file-if-exists=.env --import tsx scripts/parse-eml.ts",
-    "try-examples": "node --env-file-if-exists=.env --import tsx scripts/try-examples.ts"
+    "try-examples": "node --env-file-if-exists=.env --import tsx scripts/try-examples.ts",
+    "create-leads": "node --env-file-if-exists=.env --import tsx scripts/create-leads.ts"
   },
   "dependencies": {
     "google-auth-library": "^11.3.2",

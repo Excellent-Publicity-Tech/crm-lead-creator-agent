@@ -21,7 +21,7 @@ const BOILERPLATE = [
 // Lines that are noise on their own: images, Meet dial-ins, bare links.
 const NOISE_LINE = [/^\[image:[^\]]*\]$/i, /^<https?:\/\/[^>]*>\.?$/i, /^or dial:/i, /^more phone numbers:/i, /^google meet joining info$/i];
 
-const FREE_MAIL = new Set([
+export const FREE_MAIL = new Set([
   "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.in", "hotmail.com", "outlook.com", "live.com", "icloud.com",
   "rediffmail.com", "aol.com", "protonmail.com", "proton.me", "zoho.com", "ymail.com", "msn.com",
 ]);
@@ -224,6 +224,21 @@ function ourMarker(text: string, company: string, stem: string): string | undefi
   return undefined;
 }
 
+const EMAIL_FIELD = String.raw`\be-?mail(?: id| address)?\s*:\s*<?([\w.%+'-]+@[\w.-]+\.[a-z]{2,})>?(?:\s*<mailto:[^>]*>)?`;
+const PHONE_FIELD = String.raw`\b(?:contact|phone|mobile)(?: no\.?| number)?\s*:\s*(\+?\d[\d ().-]{7,}\d)`;
+const EMAIL_THEN_PHONE = new RegExp(String.raw`${EMAIL_FIELD}\s*${PHONE_FIELD}`, "gi");
+const PHONE_THEN_EMAIL = new RegExp(String.raw`${PHONE_FIELD}\s*${EMAIL_FIELD}`, "gi");
+
+// Client phones in an enquiry form our platform mailed: a phone field right beside an email field holding an outside address.
+function formPhones(text: string, isOurs: (email: string) => boolean): string[] {
+  const plain = text.replace(/\*/g, "");
+  const pairs = [
+    ...[...plain.matchAll(EMAIL_THEN_PHONE)].map((m) => ({ email: m[1], phone: m[2] })),
+    ...[...plain.matchAll(PHONE_THEN_EMAIL)].map((m) => ({ email: m[2], phone: m[1] })),
+  ];
+  return pairs.flatMap(({ email, phone }) => (email && phone && !isOurs(email.toLowerCase()) ? [phone.trim()] : []));
+}
+
 // Facts the code can find reliably, handed to the AI as hints so it only has to confirm them.
 // knownDomains are certain (CRM users, sender, intake mailbox); further domains are learned from who wrote what.
 export function threadHints(mail: Mail, knownDomains: string[], company: string): ThreadHints {
@@ -266,16 +281,19 @@ export function threadHints(mail: Mail, knownDomains: string[], company: string)
 
   const companyGuess = outsideParticipants.map((p) => companyFromDomain(domainOf(p.email))).find(Boolean);
 
-  // Every phone in a message we wrote is ours, and so is any Meet dial-in; the client's lines are kept with their labels.
+  // Every phone in a message we wrote is ours, except a client's in an enquiry form, and so is any Meet dial-in; client lines keep their labels.
   const ourPhones = new Set<string>();
   const phoneLines: string[] = [];
   for (const s of segments) {
     const ours = isOurs(s.author);
+    const fromForm = ours ? formPhones(s.text, isOurs) : [];
+    const formNumbers = new Set(fromForm.map((p) => digits(p).slice(-10)));
+    for (const p of fromForm) if (!phoneLines.includes(`Mobile (enquiry form): ${p}`)) phoneLines.push(`Mobile (enquiry form): ${p}`);
     for (const line of s.text.split("\n")) {
       const phones = phonesIn(line);
       if (!phones.length || HEADER_LINE.test(line)) continue;
       const shown = line.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
-      if (ours || /or dial|pin:/i.test(line)) phones.forEach((p) => ourPhones.add(digits(p).slice(-10)));
+      if (ours || /or dial|pin:/i.test(line)) phones.map((p) => digits(p).slice(-10)).filter((p) => !formNumbers.has(p)).forEach((p) => ourPhones.add(p));
       else if (!phoneLines.includes(shown)) phoneLines.push(shown);
     }
   }
